@@ -74,7 +74,7 @@ export const mapTableOrder = rowMapper({
 export const mapMenu = rowMapper({
   id: 'i', category: 's', name: 's', nameEn: 's', description: 's', descriptionEn: 's',
   price: 'n', image: 's', isActive: 'b', bundledItems: 'j', popupConfig: 'j', prices: 'j',
-  categories: 'j', printerId: 's', branches: 'j', memberOnly: 'b'
+  categories: 'j', printerId: 's', branches: 'j', memberOnly: 'b', timePricing: 'j'
 });
 
 export const mapPromotion = rowMapper({ id: 'i', name: 's', nameEn: 's', price: 'n', origPrice: 'n' });
@@ -82,10 +82,10 @@ export const mapPromotion = rowMapper({ id: 'i', name: 's', nameEn: 's', price: 
 export const mapUser = rowMapper({ id: 'i', username: 's', pin: 's', canCheckout: 'b', isAdmin: 'b', isCashier: 'b', branch: 's' });
 
 export const mapBranch = rowMapper({
-  id: 's', name: 's', billPrefix: 's', phone: 's', address: 's', taxId: 's', receiptFooter: 's', posId: 's', isActive: 'b'
+  id: 's', name: 's', billPrefix: 's', phone: 's', address: 's', taxId: 's', receiptFooter: 's', posId: 's', taxBranch: 's', legalName: 's', isActive: 'b'
 });
 
-export const mapPrinter = rowMapper({ id: 's', name: 's', ip: 's', type: 's', printMode: 's', branchId: 's', categories: 'j' });
+export const mapPrinter = rowMapper({ id: 's', name: 's', ip: 's', type: 's', printMode: 's', branchId: 's', categories: 'j', printStyle: 'j' });
 
 export const mapDiscount = rowMapper({ id: 's', name: 's', type: 's', value: 'n', categories: 'j' });
 
@@ -134,5 +134,14 @@ for (let i = 1; i <= 6; i++) {
 categorySpec.hasDining = 'b';
 // ใครเห็นหมวดนี้: '' / 'all' = ทั้งพนักงานและลูกค้า · 'staff' = เฉพาะหน้าพนักงาน · 'customer' = เฉพาะหน้าลูกค้าสั่งเอง
 categorySpec.visibility = 's';
+// วิธีตัดสต็อกของหมวด: 'bom' = อาหาร ตัดวัตถุดิบตามสูตร · 'menu' = เครื่องดื่ม นับที่ตัวเมนู ขาย 1 ตัด 1
+categorySpec.stockMode = 's';
+// หมวดเครื่องดื่ม = 'menu' (นับที่ตัวเมนู) · อาหาร = 'bom' · หน้าเว็บรุ่นเก่าไม่ส่งมา → เดาจากชื่อหมวดแบบเดียวกับตอนย้ายฐานข้อมูล
+const DRINK_NAME = /(เบียร์|เหล้า|โชจู|มิกเซอร์|โซดา|น้ำอัดลม|ค็อกเทล|เครื่องดื่ม|ไวน์|beer|liquor|soju|mixer|drink|wine|whisky|soda|cocktail)/i;
+export const categoryStockMode = (c) => {
+  const v = String((c && c.stockMode) || '').trim().toLowerCase();
+  if (v === 'menu' || v === 'bom') return v;
+  return DRINK_NAME.test(`${(c && c.name) || ''} ${(c && c.nameEn) || ''} ${(c && c.slug) || ''}`) ? 'menu' : 'bom';
+};
 export const CATEGORY_SPEC = categorySpec;
 export const mapCategory = rowMapper(categorySpec);

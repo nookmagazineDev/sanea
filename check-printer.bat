@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title SA-NAE POS - ตรวจสอบ Print Server
+title Sanea POS - ตรวจสอบ Print Server
 color 0B
 
 echo =========================================
@@ -29,10 +29,10 @@ if not exist "%~dp0server.js" (
 echo    พบแล้ว
 echo.
 
-echo [3/6] ส่วนประกอบที่ต้องใช้ (node_modules)
+echo [3/6] ส่วนประกอบที่ต้องใช้ ^(node_modules^)
 if not exist "%~dp0node_modules\express" (
   echo    ยังไม่ได้ติดตั้ง  ==^> นี่คือสาเหตุที่ Print Server เปิดแล้วดับทันที
-  echo    กำลังติดตั้งให้เดี๋ยวนี้ (ครั้งแรกอาจใช้เวลา 1-3 นาที)...
+  echo    กำลังติดตั้งให้เดี๋ยวนี้ ^(ครั้งแรกอาจใช้เวลา 1-3 นาที^)...
   echo.
   call npm install
   echo.

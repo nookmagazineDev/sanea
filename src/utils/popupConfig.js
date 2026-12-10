@@ -11,7 +11,7 @@ const popupFieldKeys = () => {
     keys.push(
       `hasPopup${n}`, `popup${n}Category`, `popup${n}Items`, `popup${n}ItemsMax`,
       `popup${n}Min`, `popup${n}Max`, `popup${n}Free`, `popup${n}AllowRepeat`,
-      `popup${n}Separate`
+      `popup${n}Separate`, `popup${n}Extras`
     );
   });
   return keys;
@@ -34,6 +34,8 @@ export const emptyPopupFields = () => {
     // (รายการฟรีจะเป็น ฿0 รายการที่คิดเงินจะติดราคาของตัวเองไปด้วย)
     // ป๊อปอัพที่เป็นตัวเลือกล้วน ๆ (เผ็ดน้อย/ไข่ดาว) ค่อยไปติ๊กออกทีละอันในหน้าจัดการเมนู
     obj[`popup${n}Separate`] = true;
+    // เมนูเพิ่มเงิน (คิดราคาจริง) ที่ให้กดเพิ่มในขั้นนี้ได้ เช่น น้ำแข็งแก้ว — ไม่นับในจำนวนที่เลือก
+    obj[`popup${n}Extras`] = [];
   });
   return obj;
 };
@@ -88,11 +90,29 @@ export const hasOwnPopupSteps = (item) => {
   return POPUP_NUMS.some(n => cfg[`hasPopup${n}`] === true);
 };
 
+// ── เมนู Set (เช่น Set A / Set B) — หน้าพนักงานยังเด้งป๊อปอัพให้เลือก (เมนูอื่นลงตะกร้าทันที) ──
+// นับเป็นเมนู Set เมื่อ: ชื่อเมนู/ชื่อราคา/หมวดของป๊อปอัพ/ตัวเลือกในป๊อปอัพ มีคำว่า "Set" หรือ "เซต/เซ็ต"
+const SET_RE = /(^|[^a-z])set|เซ็?ต/i;
+const isSetNamed = (x) => !!x && SET_RE.test(`${x.name || ''} ${x.nameEn || ''}`);
+export const isSetMenu = (food, categories = [], menu = []) => {
+  if (!food) return false;
+  if (isSetNamed(food)) return true;
+  if (getPriceOptions(food).some(o => SET_RE.test(o.name || ''))) return true;
+  const cfg = resolvePopupSource(food, categories);
+  return POPUP_NUMS.some(n => {
+    if (cfg[`hasPopup${n}`] !== true) return false;
+    const slug = cfg[`popup${n}Category`];
+    if (isSetNamed(categories.find(c => c.slug === slug))) return true;
+    const ids = (cfg[`popup${n}Items`] || []).map(String);
+    return menu.some(m => m && m.category === slug && (!ids.length || ids.includes(String(m.id))) && isSetNamed(m));
+  });
+};
+
 // หมวดที่ปิดคำถาม "ทานที่ร้าน / ห่อกลับบ้าน" ไว้ (hasDining === false) เช่นหมวดเครื่องดื่ม
 // ป้ายกำกับการรับประทานของรายการนั้นใช้ "ชื่อหมวด" แทน
 //
 // เดิมโค้ดเช็กตรง ๆ ว่า category === 'drink' ซึ่งผูกกับรหัสหมวดที่ตั้งชื่อไว้แบบนั้นพอดี
-// พอเปลี่ยนรหัสหมวดเป็น SN##### การเช็กแบบนั้นใช้ไม่ได้อีก จึงย้ายมาอ่านจากค่าที่ตั้งไว้ในหมวดแทน
+// พอเปลี่ยนรหัสหมวดเป็น HL##### การเช็กแบบนั้นใช้ไม่ได้อีก จึงย้ายมาอ่านจากค่าที่ตั้งไว้ในหมวดแทน
 export const categoryDining = (food, categories = []) => {
   const cat = categories.find(c => c.slug === (food && food.category));
   if (cat && cat.name) return { id: cat.slug, name: cat.name, nameEn: cat.nameEn || cat.name };
@@ -127,3 +147,18 @@ export const resolveNoteConfig = (settings) => {
 
 // เมนูนี้ถามหมายเหตุไหม — ไม่เคยตั้งค่า = ถาม (เมนูเดิมทั้งหมดจึงได้ใช้ทันทีโดยไม่ต้องไล่เปิดทีละอัน)
 export const itemAsksNotes = (cfg) => !!cfg && cfg.hasNotes !== false;
+
+// ── เมนูพ่วง (Bundled Items) ที่มีป๊อปอัพของตัวเอง ──
+// สั่งเมนูชุด → เปิดป๊อปอัพของเมนูพ่วงต่อทีละใบ (ใบละชิ้น: พ่วง 2 ชิ้นเลือกแยกกันได้)
+// คืน [{ food, index }] ตามลำดับที่ตั้งไว้ · index = ลำดับใน bundledItems (ใช้จับคู่ผลที่เลือกกลับ)
+export const bundledWithPopups = (food, menu = [], categories = []) => {
+  const ids = Array.isArray(food && food.bundledItems) ? food.bundledItems : [];
+  const out = [];
+  ids.forEach((id, index) => {
+    const item = menu.find(m => String(m.id) === String(id));
+    if (!item) return;
+    const cfg = resolvePopupSource(item, categories);
+    if (POPUP_NUMS.some(n => cfg[`hasPopup${n}`] === true)) out.push({ food: item, index });
+  });
+  return out;
+};

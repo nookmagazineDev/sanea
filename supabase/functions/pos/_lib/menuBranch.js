@@ -15,13 +15,17 @@ const parseMap = (v) => {
 export async function getMenuBranchRows(branchId) {
   if (!branchId) return [];
   try {
-    const res = await query(
-      `SELECT menuId, isAvailable, priceMap, printerId FROM dbo.MenuBranch WHERE branchId = @b`,
-      { b: branchId }
-    );
+    // isSoldOut เพิ่มทีหลัง — เครื่องที่ยังไม่ได้รัน sql:init จะไม่มีคอลัมน์นี้
+    let res;
+    try {
+      res = await query(`SELECT menuId, isAvailable, priceMap, printerId, isSoldOut FROM dbo.MenuBranch WHERE branchId = @b`, { b: branchId });
+    } catch {
+      res = await query(`SELECT menuId, isAvailable, priceMap, printerId FROM dbo.MenuBranch WHERE branchId = @b`, { b: branchId });
+    }
     return res.recordset.map(r => ({
       menuId: String(r.menuId),
       isAvailable: r.isAvailable === null || r.isAvailable === undefined ? null : Boolean(r.isAvailable),
+      isSoldOut: r.isSoldOut === true || r.isSoldOut === 1,
       priceMap: parseMap(r.priceMap),
       printerId: r.printerId ? String(r.printerId) : ''
     }));
@@ -59,6 +63,8 @@ export function applyBranchMenu(menu, rows, printers, branchId) {
     if (!row) return out;
 
     if (row.isAvailable === false) out.isActive = false;
+    // สินค้าหมด = ยังโชว์ในหน้าขาย/หน้าลูกค้า แต่กดสั่งไม่ได้
+    else if (row.isSoldOut) out.isSoldOut = true;
     if (row.printerId) out.printerId = row.printerId;
 
     const map = row.priceMap;

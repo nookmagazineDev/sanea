@@ -72,7 +72,7 @@ const QrScanner = ({ open, onResult, onClose, title = 'สแกน QR' }) => {
   // วาดที่ body (ไม่อยู่ในกล่องชำระเงิน ที่อาจมี transform ทำให้ position: fixed เพี้ยน)
   return createPortal(
     <div role="dialog" aria-modal="true" aria-label={title}
-      style={{ position: 'fixed', inset: 0, background: 'rgba(20, 20, 20, 0.75)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
+      style={{ position: 'fixed', inset: 0, background: 'rgba(20,20,20,0.75)', zIndex: 3000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}
       onClick={onClose}>
       <div onClick={e => e.stopPropagation()}
         style={{ background: '#fff', borderRadius: '16px', width: '100%', maxWidth: '420px', overflow: 'hidden', boxShadow: '0 20px 40px rgba(0,0,0,0.3)' }}>

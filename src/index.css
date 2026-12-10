@@ -1517,6 +1517,14 @@ body {
   filter: grayscale(1);
 }
 .pos-food-card.unavailable:hover .pos-card-img { transform: none; }
+/* สินค้าหมด (ตั้งในหลังบ้าน › เมนูรายสาขา) — การ์ดเทา + ป้ายแดง กดสั่งไม่ได้ */
+.pos-food-card[data-soldout] { background: #e5e7eb; }
+.pos-food-card[data-soldout] .pos-card-price { color: #9ca3af; }
+.pos-soldout-badge {
+  position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%) rotate(-8deg);
+  background: #dc2626; color: #fff; font-weight: 900; font-size: 1.05rem; padding: 0.3rem 1rem;
+  border-radius: 999px; box-shadow: 0 6px 16px rgba(220, 38, 38, 0.35); white-space: nowrap; pointer-events: none; z-index: 2;
+}
 .pos-card-price.unavailable {
   font-size: 0.78rem;
   font-weight: 800;

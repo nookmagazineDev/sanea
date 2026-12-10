@@ -250,7 +250,7 @@ const ManageDiscounts = () => {
                           style={{
                             padding: '0.45rem 1rem', borderRadius: '20px', cursor: 'pointer', fontFamily: 'inherit',
                             border: `1.5px solid ${selected ? 'var(--accent)' : 'rgba(255,255,255,0.15)'}`,
-                            background: selected ? 'rgba(200, 16, 46, 0.15)' : 'rgba(255,255,255,0.04)',
+                            background: selected ? 'rgba(249,115,22,0.15)' : 'rgba(255,255,255,0.04)',
                             color: selected ? 'var(--accent)' : 'var(--text-muted)',
                             fontWeight: selected ? '700' : '400', fontSize: '0.88rem', transition: 'all 0.15s'
                           }}
@@ -267,7 +267,7 @@ const ManageDiscounts = () => {
               {/* Preview */}
               {editingItem.name && editingItem.value > 0 && (
                 <div style={{
-                  background: 'rgba(200, 16, 46, 0.07)', border: '1px solid rgba(200, 16, 46, 0.2)',
+                  background: 'rgba(249,115,22,0.07)', border: '1px solid rgba(249,115,22,0.2)',
                   borderRadius: '10px', padding: '0.85rem 1rem', marginBottom: '0.5rem'
                 }}>
                   <p style={{ margin: 0, fontSize: '0.85rem', color: 'rgba(255,255,255,0.6)' }}>

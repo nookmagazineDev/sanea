@@ -1,4 +1,4 @@
-' SA-NAE POS - Print Server daemon
+' Sanea POS - Print Server daemon
 ' Starts server.js with no visible window and keeps it alive.
 ' If the server stops (crash / printer hang) it is restarted within 5 seconds.
 ' Everything it does is written to logs\print-server.log, because this window

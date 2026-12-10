@@ -2,8 +2,13 @@
 // รูปแบบคำตอบของทุก action เหมือนของเดิมทุกตัวอักษร หน้าบ้านจึงใช้ต่อได้ทันที
 import { query } from './db.js';
 import { dayStart, dayEnd } from './time.js';
-import { requestedBranch, branchFilter, defaultBranchId } from './branch.js';
+import { requestedBranch, branchFilter, defaultBranchId, getBranchAliases } from './branch.js';
 import { getMenuBranchRows, applyBranchMenu } from './menuBranch.js';
+import { markStockOut } from './menuStock.js';
+import { getRolesConfig } from './roles.js';
+import { getKioskClosed } from './kioskClosed.js';
+import { claimSlipReceipts } from './kioskPayment.js';
+import { TAKEAWAY_OPEN_SQL } from './write.js';
 import {
   mapOrder, mapTableOrder, mapMenu, mapCategory, mapPromotion, mapUser, mapBranch, mapPrinter,
   mapDiscount, mapLiquor, mapWaste, mapApproval, mapOutstanding, mapShift, mapPayment,
@@ -15,16 +20,18 @@ const cols = (list) => list.map(c => `[${c}]`).join(', ');
 const ORDER_COLS   = cols(['Timestamp','OrderNumber','CustomerName','Address','ItemDetail','DiningOption','Price','TotalAmount','Status','OrderStartTime','CompletionTime','RecordedBy','Quantity']);
 const TABLE_COLS   = cols(['TableNumber','SessionId','ItemName','ItemNameEn','ItemPrice','Quantity','Options','Timestamp','Status','RecordedBy']);
 const MENU_BASE    = ['id','category','name','nameEn','description','descriptionEn','price','image','isActive','bundledItems','popupConfig','prices','categories','printerId'];
-const MENU_COLS    = cols([...MENU_BASE, 'branches', 'memberOnly']);
+const MENU_COLS    = cols([...MENU_BASE, 'branches', 'memberOnly', 'timePricing']);
 const CATEGORY_COLS= cols(Object.keys(CATEGORY_SPEC));
 // ฐานข้อมูลที่ยังไม่ได้รัน sql:init (ยังไม่มีคอลัมน์ใหม่) → อ่านแบบเดิม หน้าร้านต้องโหลดเมนูได้เสมอ
-const CATEGORY_BASE= cols(Object.keys(CATEGORY_SPEC).filter(k => k !== 'visibility'));
+const CATEGORY_BASE= cols(Object.keys(CATEGORY_SPEC).filter(k => k !== 'visibility' && k !== 'stockMode'));
 const PROMO_COLS   = cols(['id','name','nameEn','price','origPrice']);
 const USER_COLS    = cols(['id','username','pin','canCheckout','isAdmin','isCashier','branch']);
 const BRANCH_BASE  = ['id','name','billPrefix','phone','address','taxId','receiptFooter','isActive'];
 const BRANCH_COLS  = cols([...BRANCH_BASE, 'posId']);
+const BRANCH_TAX_COLS = cols([...BRANCH_BASE, 'posId', 'taxBranch', 'legalName']);
 // branchId = คอลัมน์ BranchId (SQL ไม่สนตัวพิมพ์เล็ก/ใหญ่ ส่วนชื่อคีย์ที่ได้ตามที่เขียนใน SELECT)
 const PRINTER_COLS = cols(['id','name','ip','type','printMode','branchId','categories']);
+const PRINTER_COLS_STYLE = cols(['id','name','ip','type','printMode','branchId','categories','printStyle']);
 const DISCOUNT_COLS= cols(['id','name','type','value','categories']);
 const LIQUOR_COLS  = cols(['timestamp','type','customerName','phone','productName','qty','note','staff','category','unit']);
 const WASTE_BASE   = ['timestamp','branch','itemName','category','qty','unit','note','staff'];
@@ -40,7 +47,7 @@ const PAYMENT_COLS = cols(['timestamp','orderNumber','tableNo','paymentMethod','
 async function lastRows(table, colList, mapper, limit, branchId = '') {
   const where = `WHERE 1 = 1${branchFilter(branchId)}`;
   const sqlText = limit
-    ? `SELECT ${colList} FROM (SELECT RowId, ${colList} FROM dbo.${table} ${where} ORDER BY RowId DESC LIMIT @limit) t ORDER BY RowId ASC`
+    ? `SELECT ${colList} FROM (SELECT TOP (@limit) RowId, ${colList} FROM dbo.${table} ${where} ORDER BY RowId DESC) t ORDER BY RowId ASC`
     : `SELECT ${colList} FROM dbo.${table} ${where} ORDER BY RowId ASC`;
   const res = await query(sqlText, { ...(limit ? { limit } : {}), branchId });
   return res.recordset.map(mapper);
@@ -53,8 +60,13 @@ async function allRows(table, colList, mapper, orderBy = 'Seq') {
 
 export const getSettings = async () => {
   const res = await query(`SELECT [value] FROM dbo.Settings WHERE [key] = 'pos_settings'`);
-  if (!res.recordset.length) return null;
-  try { return JSON.parse(res.recordset[0].value); } catch { return null; }
+  let settings = null;
+  if (res.recordset.length) { try { settings = JSON.parse(res.recordset[0].value); } catch { settings = null; } }
+  // รหัสสาขาเดิมของ QR เก่า (Settings 'branch_aliases') — หน้าลูกค้าสั่งเองใช้แปลง ?b= ให้เป็นสาขาจริง
+  const aliases = await getBranchAliases().catch(() => ({}));
+  if (Object.keys(aliases).length) settings = { ...(settings || {}), branchAliases: aliases };
+  else if (settings && settings.branchAliases) { settings = { ...settings }; delete settings.branchAliases; }
+  return settings;
 };
 
 // รูปแบบใบเสร็จ (หลังบ้าน > ใบเสร็จ): โลโก้ ขนาดโลโก้ และรายละเอียดที่แสดงบนหัวใบ · ใช้ทุกสาขา
@@ -77,39 +89,73 @@ export const getBranchTables = async () => {
 
 // เมนูเรียงตามลำดับที่จัดไว้ในหน้าจัดการเมนู — เมนูที่ยังไม่เคยจัด (sortOrder ว่าง) ต่อท้ายตามลำดับที่สร้าง
 // ฐานข้อมูลที่ยังไม่ได้รัน sql:init (ไม่มีคอลัมน์ sortOrder) → เรียงแบบเดิม ไม่ให้หน้าร้านโหลดเมนูไม่ขึ้น
-const getMenuRows = () => allRows('Menu', MENU_COLS, mapMenu, 'ISNULL(sortOrder, 2147483647) ASC, Seq')
+export const getMenuRows = () => allRows('Menu', MENU_COLS, mapMenu, 'ISNULL(sortOrder, 2147483647) ASC, Seq')
+  .catch(() => allRows('Menu', cols([...MENU_BASE, 'branches', 'memberOnly']), mapMenu, 'ISNULL(sortOrder, 2147483647) ASC, Seq'))
   .catch(() => allRows('Menu', cols([...MENU_BASE, 'branches']), mapMenu, 'ISNULL(sortOrder, 2147483647) ASC, Seq'))
   .catch(() => allRows('Menu', cols(MENU_BASE), mapMenu, 'ISNULL(sortOrder, 2147483647) ASC, Seq'))
   .catch(() => allRows('Menu', cols(MENU_BASE), mapMenu));
-const getCategoryRows = () => allRows('Categories', CATEGORY_COLS, mapCategory)
+export const getCategoryRows = () => allRows('Categories', CATEGORY_COLS, mapCategory)
   .catch(() => allRows('Categories', CATEGORY_BASE, mapCategory));
 
 // ตารางสาขาเพิ่มมาทีหลัง — เครื่องที่ยังไม่ได้รัน sql:init จะยังไม่มีตาราง
 // ต้องไม่ทำให้ getStatic ทั้งก้อนพัง ไม่งั้นหน้าร้านโหลดเมนูไม่ขึ้น
-const getBranches = () => allRows('Branches', BRANCH_COLS, mapBranch)
+const getBranches = () => allRows('Branches', BRANCH_TAX_COLS, mapBranch)
+  .catch(() => allRows('Branches', BRANCH_COLS, mapBranch))
   .catch(() => allRows('Branches', cols(BRANCH_BASE), mapBranch))
   .catch(() => []);
+
+// GolfPlanet: ลูกค้าสั่งเข้าโต๊ะ (kioskTableOrder) ยังไม่มีบิล → แปลงรายการที่โต๊ะเป็นใบครัวให้ Print Server
+// หนึ่งรอบสั่ง (SessionId) = หนึ่งใบ · หายจากคิวเองเมื่อปิดโต๊ะ · Print Server จำใบที่พิมพ์แล้วเอง (orderNumber|timestamp)
+async function selfOrderTickets(branchId) {
+  let rows = [];
+  try {
+    const res = await query(
+      `SELECT TOP (300) RowId, TableNumber, SessionId, ItemName, Quantity, [Options], [Timestamp]
+         FROM dbo.TableOrders
+        WHERE RecordedBy = 'Self-Order' AND ISNULL([Status], '') = 'pending'${branchFilter(branchId)}
+        ORDER BY RowId DESC`, { branchId });
+    rows = res.recordset.reverse();
+  } catch { return []; }
+  const out = [];
+  for (const r of rows) {
+    const table = String(r.TableNumber || '');
+    const session = String(r.SessionId || '');
+    const no = `โต๊ะ ${table} · QR-${session.slice(-4).toUpperCase()}`;
+    const base = { Timestamp: String(r.Timestamp || ''), OrderNumber: no, CustomerName: `โต๊ะ ${table} (ลูกค้าสั่งเอง)`, Address: `โต๊ะ ${table}`,
+      DiningOption: 'ทานที่ร้าน', Price: 0, TotalAmount: 0, Status: 'Pending', OrderStartTime: String(r.Timestamp || ''), CompletionTime: '', RecordedBy: 'Self-Order' };
+    out.push({ ...base, ItemDetail: String(r.ItemName || ''), Quantity: Number(r.Quantity) || 1 });
+    const opt = String(r.Options || '').trim();
+    if (opt) out.push({ ...base, ItemDetail: '↳ ' + opt, Quantity: 0 });
+  }
+  return out;
+}
 
 // ข้อมูล "เย็น" — เปลี่ยนเฉพาะตอนแก้หลังบ้าน
 // branchId = ส่งเมนูที่ปรับตามสาขานั้นแล้ว ('' = เมนูกลาง ใช้ในหน้าหลังบ้าน)
 export async function buildStaticData(branchId = '') {
-  const [categories, rawMenu, promotions, users, printers, discounts, settings, branches, branchTables, defaultBranch, menuBranchRows, receiptSettings] = await Promise.all([
+  const [categories, rawMenu, promotions, users, printers, discounts, settings, branches, branchTables, defaultBranch, menuBranchRows, receiptSettings, roles, kioskClosed] = await Promise.all([
     getCategoryRows(),
     getMenuRows(),
     allRows('Promotions', PROMO_COLS, mapPromotion),
     // ไม่ส่งรหัสพนักงานออกไป — ใครก็เรียก getStatic ได้ (หน้าลูกค้าสั่งเอง) รหัสเช็กที่เซิร์ฟเวอร์ตอนล็อกอิน
     allRows('Users', USER_COLS, mapUser).then(list => list.map(({ pin, ...u }) => ({ ...u, hasPin: String(pin ?? '') !== '' }))),
-    allRows('Printers', PRINTER_COLS, mapPrinter),
+    // ยังไม่ได้รัน sql:init (ไม่มีคอลัมน์ printStyle) = อ่านแบบเดิม
+    allRows('Printers', PRINTER_COLS_STYLE, mapPrinter).catch(() => allRows('Printers', PRINTER_COLS, mapPrinter)),
     allRows('Discounts', DISCOUNT_COLS, mapDiscount),
     getSettings(),
     getBranches(),
     getBranchTables(),
     defaultBranchId(),
     getMenuBranchRows(branchId),
-    getReceiptSettings().catch(() => null)
+    getReceiptSettings().catch(() => null),
+    // ตำแหน่งและสิทธิ์ — หน้าเว็บใช้ซ่อน/แสดงเมนู (เซิร์ฟเวอร์เช็กซ้ำทุกคำสั่งอยู่แล้ว)
+    getRolesConfig().catch(() => null),
+    // ปิดรับออเดอร์ QR ของสาขานี้ (หน้าขาย › เพิ่มเติม) — null = เปิดรับปกติ
+    getKioskClosed(branchId).catch(() => null)
   ]);
-  const menu = applyBranchMenu(rawMenu, menuBranchRows, printers, branchId);
-  return { categories, menu, promotions, users, printers, discounts, settings, branches, branchTables, defaultBranch, receiptSettings };
+  // เมนูที่นับสต็อกแล้วหมด → ปิดขายเอง (หน้าลูกค้าสั่งเองเห็นเป็นสินค้าหมด)
+  const menu = await markStockOut(applyBranchMenu(rawMenu, menuBranchRows, printers, branchId), branchId);
+  return { categories, menu, promotions, users, printers, discounts, settings, branches, branchTables, defaultBranch, receiptSettings, roles, kioskClosed };
 }
 
 const getTableOrders = (branchId = '') => lastRows('TableOrders', TABLE_COLS, mapTableOrder, 0, branchId);
@@ -132,15 +178,23 @@ export async function handleGet(action, params) {
     // ?branch= → Print Server ของแต่ละสาขาพิมพ์เฉพาะใบครัวของร้านตัวเอง
     case 'getKitchenQueue': {
       const branchId = requestedBranch(params);
+      // Print Server 1.19+ (receipts=1): บิลที่สลิปผ่านอัตโนมัติ → จองพิมพ์ใบเสร็จ + ปล่อยใบครัวที่พักไว้ ก่อนอ่านคิวใบครัวด้านล่าง
+      // ไม่ระบุสาขา = ไม่รับใบเสร็จ (กันพิมพ์ใบเสร็จของสาขาอื่น)
+      const receipts = params.receipts === '1' && params.branch
+        ? await claimSlipReceipts([params.branch, branchId], 'print-server:' + String(params.agent || '').slice(0, 100))
+        : undefined;
       const res = await query(
         `SELECT ${ORDER_COLS} FROM (
-           SELECT RowId, ${ORDER_COLS} FROM dbo.Orders WHERE 1 = 1${branchFilter(branchId)} ORDER BY RowId DESC LIMIT 200
+           SELECT TOP (200) RowId, ${ORDER_COLS} FROM dbo.Orders WHERE 1 = 1${branchFilter(branchId)} ORDER BY RowId DESC
          ) t
-         WHERE OrderNumber IN (SELECT OrderNumber FROM (SELECT OrderNumber, [Status] FROM dbo.Orders WHERE 1 = 1${branchFilter(branchId)} ORDER BY RowId DESC LIMIT 200) p WHERE LOWER(p.[Status]) = 'pending' AND p.OrderNumber IS NOT NULL)
+         WHERE OrderNumber IN (SELECT OrderNumber FROM (SELECT TOP (200) OrderNumber, [Status] FROM dbo.Orders WHERE 1 = 1${branchFilter(branchId)} ORDER BY RowId DESC) p WHERE LOWER(p.[Status]) = 'pending' AND p.OrderNumber IS NOT NULL)
+           -- บิลที่สลิปผ่านอัตโนมัติ: รอเครื่อง POS พิมพ์ใบเสร็จก่อน (api/_lib/slipVerify.js) · เกินเวลาแล้วปล่อยเอง กันใบครัวไม่ออก
+           AND NOT EXISTS (SELECT 1 FROM dbo.KioskPayments k WHERE k.orderNumber = t.OrderNumber AND k.holdUntil > SYSUTCDATETIME())
          ORDER BY RowId ASC`,
         { branchId }
       );
-      return { orders: res.recordset.map(mapOrder) };
+      const orders = [...res.recordset.map(mapOrder), ...(await selfOrderTickets(branchId))];
+      return receipts ? { orders, receipts } : { orders };
     }
 
     // ?branch= → เมนูที่ปรับตามสาขา (เปิด/ปิดขาย ราคา ปริ้นเตอร์) — ไม่ส่ง = เมนูกลาง
@@ -182,11 +236,14 @@ export async function handleGet(action, params) {
       const kind = ['prep', 'count'].includes(String(params.kind || '')) ? String(params.kind) : 'waste';
       const prep = kind !== 'waste';
       try {
-        const res = await query(
-          `SELECT ${WASTE_COLS_KIND} FROM (SELECT RowId, ${WASTE_COLS_KIND} FROM dbo.Waste
-             WHERE ISNULL(kind, 'waste') = @kind ORDER BY RowId DESC LIMIT 1000) t ORDER BY RowId ASC`,
+        // CreatedAt = เวลาที่กดบันทึกจริง (หน้าเว็บบอกว่ารายการไหนลงย้อนหลัง) · ยังไม่ได้รัน sql:init = ไม่มีคอลัมน์นี้
+        const sel = (extra) => query(
+          `SELECT RowId, ${WASTE_COLS_KIND}${extra} FROM (SELECT TOP (1000) RowId, ${WASTE_COLS_KIND}${extra} FROM dbo.Waste
+             WHERE ISNULL(kind, 'waste') = @kind ORDER BY RowId DESC) t ORDER BY RowId ASC`,
           { kind });
-        return { success: true, records: res.recordset.map(mapWaste) };
+        const res = await sel(', CreatedAt, [Value]').catch(() => sel(', CreatedAt')).catch(() => sel(''));
+        return { success: true, records: res.recordset.map(r => ({ ...mapWaste(r), id: r.RowId, createdAt: r.CreatedAt instanceof Date ? r.CreatedAt.toISOString() : '',
+          value: r.Value === null || r.Value === undefined ? null : Number(r.Value) })) };
       } catch {
         // ยังไม่ได้รัน sql:init (ไม่มีคอลัมน์ kind) → ทุกแถวคือการทิ้ง
         return { success: true, records: prep ? [] : await lastRows('Waste', WASTE_COLS, mapWaste) };
@@ -205,7 +262,7 @@ export async function handleGet(action, params) {
       const res = await query(
         `SELECT ${APPROVAL_COLS} FROM dbo.PaymentApprovals
           WHERE [status] = 'pending'
-             OR (CASE WHEN respondedAt ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN CAST(respondedAt AS timestamptz) END >= CAST(@cutoff AS timestamptz))
+             OR (respondedAt IS NOT NULL AND respondedAt <> '' AND (CASE WHEN respondedAt ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' THEN CAST(respondedAt AS timestamptz) END >= CAST(@cutoff AS timestamptz)))
           ORDER BY RowId ASC`,
         { cutoff: cutoffIso }
       );
@@ -219,20 +276,37 @@ export async function handleGet(action, params) {
       if (!from || !to) return { success: false, error: 'ระบุช่วงวันที่ (from, to)' };
       const next = new Date(`${to}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + 1);
       const branchId = requestedBranch(params);
+      const discountQuery = (withDetail) => query(
+        `SELECT p.[timestamp], p.orderNumber, p.tableNo, p.paymentMethod, p.grandTotal, p.staff, p.BranchId,
+                p.DiscountName, p.DiscountAmount, p.DiscountKind${withDetail ? ', p.DiscountDetail' : ''},
+                CASE WHEN EXISTS (SELECT 1 FROM dbo.Orders o WHERE o.OrderNumber = p.orderNumber AND LOWER(o.[Status]) = 'cancelled') THEN 1 ELSE 0 END AS cancelled
+           FROM dbo.PaymentSummary p
+          WHERE p.DiscountAmount > 0 AND p.[timestamp] >= @from AND p.[timestamp] < @to${branchFilter(branchId, 'p.BranchId')}
+          ORDER BY p.[timestamp] ASC`,
+        { from: `${from}T00:00:00`, to: next.toISOString().slice(0, 10) + 'T00:00:00', branchId });
+      // ยอดแยกทีละคูปอง [{ id, code, title, amount }] — บิลก่อนอัปเดต/ส่วนลดร้าน = []
+      const couponsOf = (v) => {
+        if (!v) return [];
+        try {
+          const list = JSON.parse(v);
+          return Array.isArray(list) ? list.map(c => ({ id: String(c.id || ''), code: String(c.code || ''), title: String(c.title || 'คูปอง'), amount: Number(c.amount) || 0 })) : [];
+        } catch { return []; }
+      };
       try {
-        const res = await query(
-          `SELECT p.[timestamp], p.orderNumber, p.tableNo, p.paymentMethod, p.grandTotal, p.staff, p.BranchId,
-                  p.DiscountName, p.DiscountAmount, p.DiscountKind,
-                  CASE WHEN EXISTS (SELECT 1 FROM dbo.Orders o WHERE o.OrderNumber = p.orderNumber AND LOWER(o.[Status]) = 'cancelled') THEN 1 ELSE 0 END AS cancelled
-             FROM dbo.PaymentSummary p
-            WHERE p.DiscountAmount > 0 AND p.[timestamp] >= @from AND p.[timestamp] < @to${branchFilter(branchId, 'p.BranchId')}
-            ORDER BY p.[timestamp] ASC`,
-          { from: `${from}T00:00:00`, to: next.toISOString().slice(0, 10) + 'T00:00:00', branchId });
-        return { success: true, rows: res.recordset.map(r => ({
+        let res;
+        let detailReady = true;
+        try { res = await discountQuery(true); }
+        catch (err) {
+          // ยังไม่ได้รัน sql:init หลังเพิ่มคอลัมน์ DiscountDetail → อ่านแบบเดิม (ไม่มียอดแยกทีละคูปอง)
+          if (!/Invalid column name 'DiscountDetail'/i.test(String(err && err.message))) throw err;
+          detailReady = false;
+          res = await discountQuery(false);
+        }
+        return { success: true, detailReady, rows: res.recordset.map(r => ({
           timestamp: String(r.timestamp || ''), orderNumber: String(r.orderNumber || ''), tableNo: String(r.tableNo || ''),
           paymentMethod: String(r.paymentMethod || ''), grandTotal: Number(r.grandTotal) || 0, staff: String(r.staff || ''),
           branchId: String(r.BranchId || ''), name: String(r.DiscountName || ''), amount: Number(r.DiscountAmount) || 0,
-          kind: String(r.DiscountKind || 'store'), cancelled: r.cancelled === 1
+          kind: String(r.DiscountKind || 'store'), cancelled: r.cancelled === 1, coupons: couponsOf(r.DiscountDetail)
         })) };
       } catch (err) {
         // ยังไม่ได้รัน sql:init (ยังไม่มีคอลัมน์ส่วนลด)
@@ -263,7 +337,8 @@ export async function handleGet(action, params) {
 
       const [orders, payments, shifts, waste] = await Promise.all([
         // BranchId ให้หน้าใบกำกับภาษีของแต่ละสาขาเห็นเฉพาะบิลของร้านตัวเอง
-        query(`SELECT ${ORDER_COLS}, [BranchId] FROM dbo.Orders ${range('TsLocal')} ORDER BY RowId ASC`, bounds)
+        // บิล QR กลับบ้านที่พนักงานยังไม่กดชำระเรียบร้อย = ยังไม่นับยอดขาย (write.js TAKEAWAY_OPEN_SQL)
+        query(`SELECT ${ORDER_COLS}, [BranchId] FROM dbo.Orders o WHERE (${range('TsLocal').replace(/^WHERE /, '') || '1 = 1'}) AND NOT ${TAKEAWAY_OPEN_SQL('o')} ORDER BY RowId ASC`, bounds)
           .then(r => r.recordset.map(row => ({ ...mapOrder(row), BranchId: row.BranchId ? String(row.BranchId) : '' }))),
         // payments ส่งทั้งหมดไม่กรองวัน — หน้าบ้านจับคู่ด้วยเลขบิล (เหมือนของเดิม)
         lastRows('PaymentSummary', PAYMENT_COLS, mapPayment),
@@ -329,7 +404,7 @@ export async function getBomRows() {
 export async function generateSalesReport() {
   const [payRes, orderRes] = await Promise.all([
     query(`SELECT orderNumber, paymentMethod, grandTotal, splitDetail FROM dbo.PaymentSummary ORDER BY RowId ASC`),
-    query(`SELECT ItemDetail, Price, [Status] FROM dbo.Orders ORDER BY RowId ASC`)
+    query(`SELECT ItemDetail, Price, [Status] FROM dbo.Orders o WHERE NOT ${TAKEAWAY_OPEN_SQL('o')} ORDER BY RowId ASC`)
   ]);
 
   let totalSales = 0;

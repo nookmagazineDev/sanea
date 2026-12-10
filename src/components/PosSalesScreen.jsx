@@ -1,13 +1,23 @@
+import Wordmark from './Wordmark';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw, LogOut, Settings, Trash2, Plus, Minus,
-  MoreHorizontal, Globe, Receipt, Printer, Tag, X, UserRound, QrCode
+  MoreHorizontal, Globe, Receipt, Printer, Tag, X, UserRound, QrCode, Ticket, AlertTriangle
 } from 'lucide-react';
+import { useMenuStock, fmtQty } from '../utils/menuStock';
+import VoucherDialog from './VoucherDialog';
+import QueuePanel from './QueuePanel';
+import { queueApi } from '../utils/queue';
 import QrScanner from './QrScanner';
 import { crmEnabled, lookupMember, crmCall, newCouponRef } from '../utils/crm';
 import { isQrCode, useScannerWedge } from '../utils/qrScan';
 import FoodCard from './FoodCard';
-import { SALE_TYPES, sameTable, readTablesConfig, priceTypeForTable, saleTypesForTable } from '../utils/salePricing';
+import TimerPanel from './TimerPanel';
+import { useTimedSessions, timedApi, printTimerTicket, notifyTimedChanged } from '../utils/timed';
+import { isTimedMenu, perBlockLabel } from '../utils/timePricing';
+import SoldOutModal from './SoldOutModal';
+import QrCloseModal from './QrCloseModal';
+import { SALE_TYPES, sameTable, readTablesConfig, priceTypeForTable, saleTypesForTable, isQrTakeawayTable, shortBillNo } from '../utils/salePricing';
 import { categoryVisibleFor, menuVisibleFor } from '../utils/categoryVisibility';
 import './PosSalesScreen.css';
 import { menuCategoryLookup, discountAmount as calcDiscount } from '../utils/discount';
@@ -19,11 +29,12 @@ const PosSalesScreen = ({
   lang, setLang,
   tableNumber, onSelectTable,
   tableOrders = [],
-  liveMenu = [], categories = [], itemInCategory,
+  liveMenu: menuFromApp = [], categories = [], itemInCategory,
   activeCategory, setActiveCategory,
   cart = [],
   onOrderClick, onUpdateQuantity, onRemoveFromCart, onUpdateNote, onClearCart,
   onSendOrder, onCheckout, onDeleteTableItem, onPrintKitchen, onPrintPreBill, onCloseTable,
+  isKitchenFailed = () => false,
   discounts = [],
   resolvePrice,
   hasPriceForCustomerType = () => true,
@@ -31,10 +42,57 @@ const PosSalesScreen = ({
   customerName, setCustomerName,
   settings = {},
   isAdmin, isCashier, branch, branchId = "", currentUser,
+  // can(key) = ตำแหน่งของผู้ใช้มีสิทธิ์เมนูนั้นไหม (หลังบ้าน › ตำแหน่งและสิทธิ์)
+  can = () => true,
   onLogout, onRefresh, isRefreshing,
-  onOpenBill, onOpenAdmin, onOpenWaste, onOpenSummary, onOpenKiosk, onOpenTaxInvoice, onOpenPrep, onOpenStockCount, onDecreaseQuantity
+  onOpenBill, onOpenAdmin, onOpenSummary, onOpenKiosk, onOpenTaxInvoice, onOpenVoidBill, onCompleteTakeaway, onOpenStockCount, onDecreaseQuantity, onMenuSoldOut, branchName,
+  kioskClosed = null, qrTables = [], onKioskClosedChanged
 }) => {
   const t = (th, en) => (lang === 'th' ? th : en);
+
+  // ── สต็อกของเมนู (เมนู = วัตถุดิบในตัว) — ดึงสดทุก 30 วิ + ทันทีหลังปิดบิล ──
+  // หมดเพราะสต็อก (soldOutBy 'stock') คำนวณใหม่จากยอดสด · "สินค้าหมด" ที่พนักงานกดเองยังเหมือนเดิม
+  const { items: menuStock, loaded: stockLoaded } = useMenuStock(branchId, { pollMs: 30000 });
+  const manualMenu = useMemo(
+    () => menuFromApp.map(m => (m && m.soldOutBy === 'stock' ? { ...m, isSoldOut: false, soldOutBy: undefined } : m)),
+    [menuFromApp]
+  );
+  const liveMenu = useMemo(() => {
+    if (!stockLoaded) return menuFromApp;
+    return manualMenu.map(m => {
+      const st = m && menuStock[String(m.id)];
+      if (!st) return m;
+      if (m.isSoldOut === true) return { ...m, stock: st };
+      return st.status === 'OUT' ? { ...m, stock: st, isSoldOut: true, soldOutBy: 'stock' } : { ...m, stock: st };
+    });
+  }, [menuFromApp, manualMenu, menuStock, stockLoaded]);
+  const stockAlerts = useMemo(() => liveMenu
+    .filter(m => m && m.isActive !== false && m.stock && (m.stock.status === 'LOW' || m.stock.status === 'OUT'))
+    .sort((a, b) => (a.stock.status === b.stock.status ? a.stock.current - b.stock.current : a.stock.status === 'OUT' ? -1 : 1)),
+  [liveMenu]);
+  const [stockOpen, setStockOpen] = useState(false);
+  const stockRef = useRef(null);
+
+  // ── เมนูคิดค่าบริการตามเวลา: รอบที่กำลังจับเวลา/พักของสาขา (ไม่จำกัดจำนวนพร้อมกัน) ──
+  const { sessions: timedSessions, offset: timedOffset, refresh: refreshTimed } = useTimedSessions(branchId);
+  const timersOf = (name) => timedSessions.filter(s => sameTable(s.tableNumber, name));
+  useEffect(() => {
+    if (!stockOpen) return undefined;
+    const close = (e) => { if (stockRef.current && !stockRef.current.contains(e.target)) setStockOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [stockOpen]);
+  // คำเตือนในตะกร้า: จำนวนในตะกร้าเกินของที่เหลือ / ขายแล้วจะต่ำกว่าขั้นต่ำ
+  const stockNote = (food) => {
+    const m = food && liveMenu.find(x => String(x.id) === String(food.id));
+    const st = m && m.stock;
+    if (!st || st.status === 'UNSET') return null;
+    const inCart = cart.filter(c => c.food && String(c.food.id) === String(food.id)).reduce((n, c) => n + (c.quantity || 1), 0);
+    const after = st.current - inCart;
+    if (after < 0) return { cls: 'out', text: t(`⚠ สต็อกเหลือ ${fmtQty(st.current)} ${st.unit} — สั่งเกิน`, `Only ${fmtQty(st.current)} left`) };
+    if (after <= st.min) return { cls: 'low', text: t(`ขายแล้วเหลือ ${fmtQty(after)} ${st.unit} (ใกล้หมด)`, `${fmtQty(after)} left after sale (low)`) };
+    return null;
+  };
 
   // ── โต๊ะที่ตั้งค่าไว้หลังบ้าน (แหล่งเดียวกับหน้าเลือกโต๊ะ) ──
   const [configuredTables, setConfiguredTables] = useState([]);
@@ -43,22 +101,27 @@ const PosSalesScreen = ({
     if (saved.length > 0) setConfiguredTables(saved);
   }, []);
 
+  // ช่องบิลที่ลูกค้าสแกน QR สั่งกลับบ้านและจ่ายแล้ว (ชื่อช่อง = เลขบิล) — ขึ้นเองหน้าโซนห่อกลับบ้าน เรียงตามเลขบิล
+  // หายเมื่อพนักงานกด "ชำระเรียบร้อย · พิมพ์บิล" ตอนลูกค้ามารับ (ยอดนับตอนนั้น)
+  const qrTakeawayTiles = useMemo(() => [...new Set(tableOrders
+    .map(o => String(o.TableNumber || '').trim()).filter(isQrTakeawayTable))].sort(), [tableOrders]);
+
   const zones = useMemo(() => {
     if (configuredTables.length > 0) {
       return {
         DineIn:   configuredTables.filter(x => x.zone === 'DineIn' || !x.zone).map(x => x.name),
-        Takehome: configuredTables.filter(x => x.zone === 'Takehome').map(x => x.name),
+        Takehome: [...qrTakeawayTiles, ...configuredTables.filter(x => x.zone === 'Takehome').map(x => x.name)],
         Delivery: configuredTables.filter(x => x.zone === 'Delivery').map(x => x.name),
         VIP:      configuredTables.filter(x => x.zone === 'VIP').map(x => x.name)
       };
     }
     return {
       DineIn:   Array.from({ length: 16 }, (_, i) => String(i + 1)),
-      Takehome: ['Takehome 1', 'Takehome 2', 'Takehome 3', 'Takehome 4', 'Takehome 5'],
+      Takehome: [...qrTakeawayTiles, 'Takehome 1', 'Takehome 2', 'Takehome 3', 'Takehome 4', 'Takehome 5'],
       Delivery: ['LineMan', 'Grab', 'Shopee'],
       VIP:      []
     };
-  }, [configuredTables]);
+  }, [configuredTables, qrTakeawayTiles]);
 
   const [zone, setZone] = useState('DineIn');
   const tablesInZone = zones[zone] || [];
@@ -81,7 +144,12 @@ const PosSalesScreen = ({
   // จึงต้องนับเป็นโต๊ะไม่ว่าง แต่ไม่ใช่ยอดที่ต้องไปเก็บเงิน
   const tableState = (name) => {
     const rows = tableOrders.filter(o => sameTable(o.TableNumber, name));
-    if (rows.length === 0) return { status: 'free', count: 0, mins: 0, paidCount: 0 };
+    const timers = timersOf(name).length;
+    if (rows.length === 0 && timers > 0) {
+      const first = Math.min(...timersOf(name).map(s => Number(s.startedMs) || Date.now()));
+      return { status: 'busy', count: 0, mins: Math.max(0, Math.floor((Date.now() - first) / 60000)), paidCount: 0, timers };
+    }
+    if (rows.length === 0) return { status: 'free', count: 0, mins: 0, paidCount: 0, timers: 0 };
     const unpaid = rows.filter(o => o.Status !== 'paid');
     const paidCount = rows.length - unpaid.length;
     let earliest = null;
@@ -90,9 +158,17 @@ const PosSalesScreen = ({
       if (!isNaN(ts) && (earliest === null || ts < earliest)) earliest = ts;
     });
     const mins = earliest ? Math.floor((Date.now() - earliest) / 60000) : 0;
-    if (unpaid.length === 0) return { status: 'prepaid', count: rows.length, mins, paidCount };
-    return { status: mins > LATE_MINUTES ? 'late' : 'busy', count: rows.length, mins, paidCount };
+    if (unpaid.length === 0 && !timers) return { status: 'prepaid', count: rows.length, mins, paidCount, timers };
+    return { status: mins > LATE_MINUTES && !timers ? 'late' : 'busy', count: rows.length, mins, paidCount, timers };
   };
+
+  // โต๊ะที่มีสถานะขึ้นก่อน: เกินเวลา → มีลูกค้า → จ่ายแล้ว (รวมช่อง QR กลับบ้าน) → ว่าง
+  // ในกลุ่มเดียวกันเรียงตามผังเดิม (เลขโต๊ะ / เลขบิล)
+  const STATUS_RANK = { late: 0, busy: 1, prepaid: 2, free: 3 };
+  const sortedTables = tablesInZone
+    .map((name, i) => ({ name, i, rank: STATUS_RANK[tableState(name).status] ?? 3 }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map(x => x.name);
 
   // ชุดราคาที่ควรใช้เมื่อเลือกโต๊ะในโซนนั้น ๆ
   const tierOfTable = (name) => priceTypeForTable(name, configuredTables);
@@ -110,6 +186,31 @@ const PosSalesScreen = ({
     if (customerType !== tier) setCustomerType(tier);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableNumber, configuredTables]);
+
+  // ── ระบบคิวหน้าร้าน: ปุ่ม "คิว" บนแถบบน + จำนวนคิวที่รอ ──
+  const [showQueue, setShowQueue] = useState(false);
+  const [queueWaiting, setQueueWaiting] = useState(0);
+  useEffect(() => {
+    if (showQueue) return undefined; // หน้าคิวเปิดอยู่ดึงเองถี่กว่า
+    let stop = false;
+    const poll = () => queueApi('queueList', { branchId }).then(r => { if (!stop) setQueueWaiting((r.stats && r.stats.waiting) || 0); }).catch(() => {});
+    poll();
+    const id = setInterval(poll, 20000);
+    return () => { stop = true; clearInterval(id); };
+  }, [branchId, showQueue]);
+  // โต๊ะที่จัดให้คิวได้ = โต๊ะทานที่ร้าน (+ VIP) พร้อมสถานะว่าง/มีคน
+  const queueTables = useMemo(() => [...(zones.DineIn || []), ...(zones.VIP || [])].map(name => ({ name, free: tableState(name).status === 'free' })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [zones, tableOrders]);
+  const seatFromQueue = (name, guests) => {
+    if (!sameTable(name, tableNumber) && cart.length > 0 && !window.confirm(t(
+      'ยังมีรายการในตะกร้าที่ยังไม่ได้ส่ง ถ้าเปลี่ยนโต๊ะรายการจะถูกล้าง ต้องการเปลี่ยนหรือไม่?',
+      'The cart still has unsent items. Switching tables clears them. Continue?'
+    ))) return;
+    try { if (guests) localStorage.setItem('customer_count_' + name, String(guests)); } catch { /* ไม่จำจำนวนคนก็เปิดโต๊ะได้ */ }
+    setShowQueue(false);
+    openTable(name, tierOfTable(name));
+  };
 
   // รายการในบิลที่ถูกแตะ เพื่อเลือกว่าจะพิมพ์ซ้ำหรือยกเลิก
   const [actionItem, setActionItem] = useState(null);
@@ -152,7 +253,7 @@ const PosSalesScreen = ({
   // ยังโชว์ในตารางให้เห็นว่ามีเมนูนี้อยู่ แต่กดสั่งไม่ได้
   // ไม่งั้นพนักงานกดสั่งแล้วได้ราคาปกติมาโดยไม่รู้ตัว
   const unpricedIds = useMemo(
-    () => new Set(liveMenu.filter(m => !hasPriceForCustomerType(m)).map(m => m.id)),
+    () => new Set(liveMenu.filter(m => !isTimedMenu(m) && !hasPriceForCustomerType(m)).map(m => m.id)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [liveMenu, customerType]
   );
@@ -217,6 +318,18 @@ const PosSalesScreen = ({
   // โต๊ะนี้เหลือแต่ของที่ลูกค้าจ่ายมาเองแล้ว — ไม่มีอะไรต้องส่งครัวหรือเก็บเงินอีก
   const settledOnly = !!tableNumber && paidItems.length > 0
     && sentItems.length === 0 && cart.length === 0 && !!onCloseTable;
+  // ช่อง QR กลับบ้าน: ลูกค้ามารับแล้ว → พนักงานกดชำระเรียบร้อย = บันทึกยอด + พิมพ์บิล (ไม่เปิดลิ้นชัก) + ปิดช่อง
+  const takeawayTile = isQrTakeawayTable(tableNumber);
+  const [takeawayBusy, setTakeawayBusy] = useState(false);
+  const handleCompleteTakeaway = async () => {
+    if (!onCompleteTakeaway || takeawayBusy) return;
+    if (!window.confirm(t(
+      `ลูกค้าบิล ${shortBillNo(tableNumber)} มารับอาหารแล้ว?\n\nกดตกลง = บันทึกยอดขาย พิมพ์บิล แล้วปิดช่องนี้ (ลูกค้าจ่ายแล้ว ไม่ต้องรับเงินซ้ำ)`,
+      `Customer ${shortBillNo(tableNumber)} picked up?\nOK = record the sale, print the bill and close this tile.`
+    ))) return;
+    setTakeawayBusy(true);
+    try { await onCompleteTakeaway(tableNumber); } finally { setTakeawayBusy(false); }
+  };
   const sentTotal = sentItems.reduce(
     (s, o) => s + (Number(o.ItemPrice) || 0) * (Number(o.Quantity) || 1), 0
   );
@@ -282,12 +395,90 @@ const PosSalesScreen = ({
     heldCoupons.current.filter(id => !now.includes(id)).forEach(id => crmCall('crmReleaseCoupon', { couponId: id, ref: couponRef.current, branchId }));
     heldCoupons.current = now;
   }, [selectedDiscount, branchId]);
-  // เปลี่ยนโต๊ะ = คนละบิล ส่วนลด สมาชิก และคูปองที่จองไว้ของโต๊ะเก่าต้องไม่ติดมา
+  // ── จำสมาชิก/ส่วนลด/คูปองไว้กับโต๊ะ ── สลับไปโต๊ะอื่นแล้วกลับมา (หรือรีเฟรชหน้า) สมาชิกยังอยู่ที่โต๊ะเดิม
+  // จำในเครื่องนี้ (localStorage) ต่อสาขา · เก็บรอบการสั่ง (SessionId) ไว้ด้วย: โต๊ะจ่ายแล้วลูกค้ากลุ่มใหม่ = คนละรอบ ไม่ดึงสมาชิกเก่ามา
+  const TABLE_MEMO_KEY = `pos_table_member_${branchId || ''}`;
+  const TABLE_MEMO_TTL = 12 * 60 * 60 * 1000;
+  const readTableMemo = () => { try { return JSON.parse(localStorage.getItem(TABLE_MEMO_KEY) || '{}') || {}; } catch { return {}; } };
+  const writeTableMemo = (memo) => {
+    try {
+      const now = Date.now();
+      Object.keys(memo).forEach(k => { if (!(now - Number(memo[k] && memo[k].at) < TABLE_MEMO_TTL)) delete memo[k]; });
+      localStorage.setItem(TABLE_MEMO_KEY, JSON.stringify(memo));
+    } catch { /* ไม่มีที่เก็บ */ }
+  };
+  // ค่าของโต๊ะที่กำลังเปิดอยู่ — อัปเดตหลังวาดเสร็จ ตอนสลับโต๊ะจึงยังเป็นของโต๊ะเก่า
+  const tableLive = useRef({});
   useEffect(() => {
-    heldCoupons.current.forEach(id => crmCall('crmReleaseCoupon', { couponId: id, ref: couponRef.current, branchId }));
-    heldCoupons.current = [];
-    couponRef.current = newCouponRef('pos');
-    setSelectedDiscount(null); setMember(null); setMemberErr(''); setWalletMsg('');
+    tableLive.current = { member, discount: selectedDiscount, couponRef: couponRef.current,
+      sessions: [...new Set(sentItems.map(o => String(o.SessionId ?? '')).filter(Boolean))] };
+  });
+  // เปลี่ยนโต๊ะ = คนละบิล — เก็บของโต๊ะเก่าไว้ (คูปองที่จองยังค้างกับโต๊ะนั้น) แล้วดึงของโต๊ะใหม่ (ถ้ามี)
+  useEffect(() => {
+    const memo = readTableMemo();
+    const saved = tableNumber ? memo[String(tableNumber)] : null;
+    const nowSessions = new Set(sentItems.map(o => String(o.SessionId ?? '')).filter(Boolean));
+    const sameRound = saved && (now => now - Number(saved.at) < TABLE_MEMO_TTL)(Date.now())
+      && (!(saved.sessions || []).length || saved.sessions.some(id => nowSessions.has(id)));
+    if (sameRound) {
+      couponRef.current = saved.couponRef || newCouponRef('pos');
+      heldCoupons.current = saved.discount && saved.discount.crmCoupons ? saved.discount.crmCoupons.map(c => c.id) : [];
+      setSelectedDiscount(saved.discount || null); setMember(saved.member || null);
+    } else {
+      heldCoupons.current = [];
+      couponRef.current = newCouponRef('pos');
+      setSelectedDiscount(null); setMember(null);
+    }
+    setMemberErr(''); setWalletMsg('');
+    const leaving = String(tableNumber || '');
+    return () => {
+      if (!leaving) return;
+      const cur = tableLive.current;
+      const m = readTableMemo();
+      if (cur.member || cur.discount) m[leaving] = { member: cur.member || null, discount: cur.discount || null, couponRef: cur.couponRef, sessions: cur.sessions || [], at: Date.now() };
+      else delete m[leaving];
+      writeTableMemo(m);
+    };
+  }, [tableNumber, branchId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // รายการของโต๊ะโหลดตามมาทีหลัง (เพิ่งเปิดหน้า) → ลองดึงสมาชิกที่จำไว้อีกรอบเมื่อรอบการสั่งตรงกัน
+  const sentSessionsKey = [...new Set(sentItems.map(o => String(o.SessionId ?? '')).filter(Boolean))].sort().join('|');
+  useEffect(() => {
+    if (!tableNumber || member || selectedDiscount || !sentSessionsKey) return;
+    const saved = readTableMemo()[String(tableNumber)];
+    if (!saved || !(Date.now() - Number(saved.at) < TABLE_MEMO_TTL)) return;
+    const now = new Set(sentSessionsKey.split('|'));
+    if (!(saved.sessions || []).some(id => now.has(id))) return;
+    couponRef.current = saved.couponRef || couponRef.current;
+    heldCoupons.current = saved.discount && saved.discount.crmCoupons ? saved.discount.crmCoupons.map(c => c.id) : [];
+    setSelectedDiscount(saved.discount || null); setMember(saved.member || null);
+  }, [sentSessionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // ── Voucher (ใช้แทนเงิน ไม่ใช่ส่วนลด): ใช้กับบิลของโต๊ะนี้ก่อนพิมพ์ใบแจ้งยอด → QR เฉพาะยอดที่ลูกค้าต้องจ่ายเพิ่ม ──
+  // ระบบสมาชิกตรวจและจองไว้ (voucherRef) · ส่งต่อให้หน้าชำระเงินชุดเดียวกัน ไม่ต้องยิงซ้ำ · ทุกคนที่ชำระเงินได้ใช้ได้
+  const voucherRef = useRef(newCouponRef('vc'));
+  const [vouchers, setVouchers] = useState([]);
+  const [showVoucher, setShowVoucher] = useState(false);
+  const [voucherBusy, setVoucherBusy] = useState(false);
+  const [voucherErr, setVoucherErr] = useState('');
+  const addVoucher = async (code) => {
+    setVoucherBusy(true); setVoucherErr('');
+    const res = await crmCall('crmVoucherCheck', { code, ref: voucherRef.current, branchId });
+    setVoucherBusy(false);
+    if (!res.success) { setVoucherErr(res.error || t('ตรวจ Voucher ไม่สำเร็จ', 'Voucher check failed')); return false; }
+    setVouchers(prev => (prev.some(x => x.id === res.voucher.id) ? prev : [...prev, res.voucher]));
+    return true;
+  };
+  const removeVoucher = (v) => {
+    crmCall('crmVoucherRelease', { voucherId: v.id, ref: voucherRef.current, branchId });
+    setVouchers(prev => prev.filter(x => x.id !== v.id));
+  };
+  // เปลี่ยนโต๊ะ = คนละบิล → ปล่อย Voucher ที่จองไว้กับโต๊ะเก่า (ชำระแล้ว Voucher เป็นใช้แล้ว การปล่อยไม่มีผล)
+  const heldVouchers = useRef([]);
+  useEffect(() => { heldVouchers.current = vouchers.map(v => v.id); }, [vouchers]);
+  useEffect(() => {
+    heldVouchers.current.forEach(id => crmCall('crmVoucherRelease', { voucherId: id, ref: voucherRef.current, branchId }));
+    heldVouchers.current = [];
+    voucherRef.current = newCouponRef('vc');
+    setVouchers([]); setVoucherErr(''); setShowVoucher(false);
   }, [tableNumber, branchId]);
   // รายการในบิลเปลี่ยน / เปิดหน้าต่างสมาชิก (เช่น กลับจากหน้าชำระเงิน) → คิดคูปองใหม่ให้ยอดตรงเสมอ
   const memberId = member ? member.id : '';
@@ -345,16 +536,41 @@ const PosSalesScreen = ({
     const unsent = cart.filter(i => isMemberOnly(i.food));
     const sentNames = sentItems.filter(o => memberOnlyNames.has(o.ItemName)).map(o => o.ItemName);
     if ((unsent.length || sentNames.length) && !window.confirm(t(
-      `บิลนี้มีเมนูเฉพาะสมาชิก${unsent.length ? `\n• ยังไม่ส่งครัว ${unsent.length} รายการ จะถูกเอาออกจากตะกร้า` : ''}${sentNames.length ? `\n• ส่งครัวแล้ว: ${[...new Set(sentNames)].join(', ')} — ต้องยิงบัตรสมาชิกก่อนชำระเงิน` : ''}\n\nเอาสมาชิกออกไหม?`,
+      `บิลนี้มีเมนูเฉพาะสมาชิก${unsent.length ? `\n• ยังไม่ส่งครัว ${unsent.length} รายการ จะถูกเอาออกจากตะกร้า` : ''}${sentNames.length ? `\n• ส่งครัวแล้ว: ${[...new Set(sentNames)].join(', ')} — ตอนชำระเงินยิงบัตรใหม่ หรือกด "ปิดบิลโดยไม่ใช้สมาชิก"` : ''}\n\nเอาสมาชิกออกไหม?`,
       'This bill has members-only items. Remove the member anyway?'))) return;
     unsent.forEach(i => onRemoveFromCart(i.cartId));
     setMember(null); setMemberErr(''); setWalletMsg(''); setSelectedDiscount(null);
+    // เอาสมาชิกออกเอง = ลืมที่จำไว้กับโต๊ะนี้ด้วย
+    if (tableNumber) { const m = readTableMemo(); delete m[String(tableNumber)]; writeTableMemo(m); }
   };
+  const [timerBusy, setTimerBusy] = useState(false);
+  const startTimer = async (food) => {
+    if (timerBusy) return;
+    const running = timersOf(tableNumber).filter(s => String(s.menuId) === String(food.id)).length;
+    if (!window.confirm(t(
+      `เริ่มจับเวลา "${food.name}" โต๊ะ ${tableNumber}?\n${perBlockLabel(food.timePricing)}${running ? `\n(โต๊ะนี้มี ${food.name} จับเวลาอยู่แล้ว ${running} รอบ — จะเปิดเพิ่มอีก 1)` : ''}\nพิมพ์บิลเปิดเวลาให้ลูกค้าอัตโนมัติ`,
+      `Start timer "${food.name}" for table ${tableNumber}?`))) return;
+    setTimerBusy(true);
+    try {
+      const res = await timedApi('startTimedSession', { branchId, tableNumber, menuId: food.id });
+      notifyTimedChanged();
+      if (res && res.session) {
+        const pr = await printTimerTicket(res.session).catch(e => ({ success: false, error: e.message }));
+        if (pr && pr.success === false) alert(t(`เริ่มจับเวลาแล้ว แต่พิมพ์บิลไม่ออก: ${pr.error || ''}\nกด 🖨 บิล ในกล่องจับเวลาเพื่อพิมพ์ซ้ำ`, `Timer started but the ticket did not print: ${pr.error || ''}`));
+      }
+    } catch (e) {
+      alert(e.message);
+    } finally { setTimerBusy(false); }
+  };
+
   // สั่งอาหารได้ต่อเมื่อเปิดกะและเลือกโต๊ะแล้ว — กันคีย์ของลอยแล้วหายตอนเลือกโต๊ะทีหลัง
   const guardedOrderClick = (food) => {
     if (!tableNumber) { alert(t('กรุณาเลือกโต๊ะด้านบนก่อนเริ่มคีย์รายการ', 'Please pick a table first.')); return; }
     // การ์ด/ผลค้นหาปิดปุ่มไว้อยู่แล้ว ตัวนี้กันทางอื่นที่อาจเรียกเข้ามาโดยตรง
     if (isUnpriced(food)) { alert(unpricedNote()); return; }
+    if (food && food.isSoldOut === true) { alert(t(`"${food.name}" สินค้าหมด — สั่งไม่ได้ชั่วคราว`, `"${food.name}" is sold out`)); return; }
+    // เมนูคิดตามเวลา: ไม่ลงตะกร้า — เริ่มจับเวลาทันที + พิมพ์บิลเปิดเวลาให้ลูกค้า (ลงบิลตอนหยุดเวลา)
+    if (isTimedMenu(food)) { startTimer(food); return; }
     // เมนูเฉพาะสมาชิก + ยังไม่ได้ยิงบัตร → เปิดหน้าต่างสแกนสมาชิก ยิงแล้วเพิ่มเมนูนี้ให้เอง
     if (isMemberOnly(food) && !member) {
       setPendingFood(food); setMemberErr(''); setShowDiscounts(true);
@@ -388,23 +604,73 @@ const PosSalesScreen = ({
   const serviceCharge = Math.round(afterDiscount * scRate) / 100;
   const vat = Math.round((afterDiscount + serviceCharge) * vatRate) / 100;
   const grandTotal = afterDiscount + serviceCharge + vat;
+  const voucherTotal = Math.round(vouchers.reduce((a, v) => a + (Number(v.value) || 0), 0) * 100) / 100;
+  // ยอดที่ลูกค้าต้องจ่ายเพิ่มหลังหัก Voucher (เกินยอดไม่ทอน)
+  const amountDue = Math.max(0, Math.round((grandTotal - voucherTotal) * 100) / 100);
 
-  // ใบแจ้งยอดให้ลูกค้าตรวจก่อนจ่าย — พิมพ์เฉพาะของที่เข้าบิลแล้ว
-  const handlePrintPreBill = () => {
-    if (sentItems.length === 0) {
+  // รายการในตะกร้า (ยังไม่ส่งครัว) สำหรับใบแจ้งยอด — ตัวเลือกแบบเดียวกับที่บันทึกเข้าบิลตอนส่ง
+  const cartBillLines = () => cart.map(i => {
+    const qty = i.quantity || 1;
+    const name = (i.food && i.food.name) || '';
+    const subs = [];
+    if (i.spice && i.spice.name) subs.push(`ความเผ็ด: ${i.spice.name}`);
+    const grouped = [];
+    (i.allPopups || []).forEach(p => { const g = grouped.find(x => x.name === p.name); if (g) g.count += 1; else grouped.push({ name: p.name, count: 1 }); });
+    grouped.forEach(g => subs.push(g.count > 1 ? `${g.name} ×${g.count}` : g.name));
+    if (i.promo && i.promo.id !== 'none' && i.promo.name) subs.push(i.promo.name);
+    if (i.note && String(i.note).trim()) subs.push(`📝 ${String(i.note).trim()}`);
+    return { isFlattened: true, name: qty > 1 ? `${name} (x${qty})` : name, amount: unitPrice(i) * qty, subItems: subs };
+  });
+
+  // ── ใบแจ้งยอดพิมพ์ได้ครั้งเดียวต่อยอด ──
+  // จำ "หน้าตาบิล" ตอนพิมพ์ล่าสุดของโต๊ะนี้ (รายการ/จำนวน/ราคา/ส่วนลด/Voucher/ยอด) — บิลยังเหมือนเดิม = พิมพ์ซ้ำไม่ได้
+  // มีรายการเพิ่ม/ยกเลิก/เปลี่ยนส่วนลด → ยอดเปลี่ยน พิมพ์ใบใหม่ได้ · ใบหาย ผู้จัดการพิมพ์ซ้ำได้
+  const prebillSig = JSON.stringify([
+    String(tableNumber || ''),
+    sentItems.map(o => [o.SessionId, o.ItemName, Number(o.Quantity) || 1, Number(o.ItemPrice) || 0, o.Options || '']),
+    cartBillLines().map(l => [l.name, l.amount, l.subItems]),
+    discountAmount, vouchers.map(v => v.id || v.code), amountDue
+  ]);
+  const prebillKey = `prebill_sig_${branchId || branch || ''}_${tableNumber || ''}`;
+  const readPrebill = () => { try { return localStorage.getItem(prebillKey) || ''; } catch { return ''; } };
+  const [prebillTick, setPrebillTick] = useState(0);   // พิมพ์แล้ว → อ่านค่าใหม่
+  const [prebillBusy, setPrebillBusy] = useState(false);
+  const prebillPrinted = React.useMemo(() => !!tableNumber && readPrebill() === prebillSig, [prebillKey, prebillSig, prebillTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const prebillLocked = prebillPrinted && !isAdmin;
+
+  // ใบแจ้งยอดให้ลูกค้าตรวจก่อนจ่าย — รวมของที่ส่งครัวแล้ว + ของในตะกร้าที่ยังไม่ส่ง
+  // (พิมพ์ใบแจ้งยอด/ให้ลูกค้าสแกนจ่ายก่อน แล้วค่อยกดส่งรายการอาหารเข้าครัวได้) · ยอดรวม/ส่วนลด/VAT คิดรวมตะกร้าอยู่แล้ว
+  const handlePrintPreBill = async () => {
+    if (await stopTimersFirst(t('พิมพ์ใบแจ้งยอด', ' print'))) return;
+    if (sentItems.length === 0 && cart.length === 0) {
       alert(t('ยังไม่มีรายการในบิล', 'Nothing on the bill yet.'));
       return;
     }
-    const summary = [{ label: 'ยอดอาหาร', value: `B ${subtotal.toLocaleString()}` }];
-    if (discountAmount > 0) summary.push({ label: `ส่วนลด ${selectedDiscount?.name || ''}`.trim(), value: `-B ${discountAmount.toLocaleString()}` });
-    if (serviceCharge > 0) summary.push({ label: `Service ${settings.serviceCharge.rate}%`, value: `B ${serviceCharge.toLocaleString()}` });
-    if (vat > 0) summary.push({ label: `VAT ${settings.vat.rate}%`, value: `B ${vat.toLocaleString()}` });
+    if (prebillBusy) return;
+    if (prebillLocked) {
+      alert(t('พิมพ์ใบแจ้งยอดของยอดนี้ไปแล้ว (พิมพ์ได้ครั้งเดียว)\nมีรายการเพิ่ม/ยกเลิก/ส่วนลด ยอดเปลี่ยนแล้วจึงพิมพ์ใหม่ได้\nใบหาย ให้ผู้จัดการพิมพ์ซ้ำ', 'This check bill was already printed. Print again after the bill changes, or ask a manager.'));
+      return;
+    }
+    if (prebillPrinted && !window.confirm(t('ยอดนี้พิมพ์ใบแจ้งยอดไปแล้ว — พิมพ์ซ้ำ? (ผู้จัดการ)', 'Already printed — print again? (manager)'))) return;
+    const sig = prebillSig, key = prebillKey;
+    const m2 = (n) => (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    // ยอดอาหาร แสดงเมื่อมีส่วนลด/ค่าบริการ/VAT (ไม่งั้นซ้ำกับยอดรวม)
+    const summary = (discountAmount > 0 || serviceCharge > 0 || vat > 0) ? [{ label: 'ยอดอาหาร', value: m2(subtotal) }] : [];
+    if (discountAmount > 0) summary.push({ label: `ส่วนลด ${selectedDiscount?.name || ''}`.trim(), value: `-${m2(discountAmount)}` });
+    if (serviceCharge > 0) summary.push({ label: `Service ${settings.serviceCharge.rate}%`, value: m2(serviceCharge) });
+    if (vat > 0) summary.push({ label: `VAT ${settings.vat.rate}%`, value: m2(vat) });
+    // Voucher: ยอดรวมก่อนหัก + Voucher แต่ละใบ → ยอดที่ต้องชำระและ QR = ยอดที่ลูกค้าต้องจ่ายเพิ่มเท่านั้น
+    if (vouchers.length) {
+      summary.push({ label: 'ยอดรวม', value: m2(grandTotal) });
+      vouchers.forEach(v => summary.push({ label: `Voucher ${v.code}`, value: `-${m2(v.value)}` }));
+      if (amountDue <= 0) summary.push({ label: 'ชำระด้วย Voucher ครบแล้ว', value: '' });
+    }
 
     const guests = (() => { try { return localStorage.getItem('customer_count_' + tableNumber) || ''; } catch { return ''; } })();
-    onPrintPreBill({
+    const order = {
       orderNumber: `โต๊ะ ${tableNumber}`,
       customerDetails: { name: `โต๊ะ ${tableNumber}${guests ? ` (${guests} ท่าน)` : ''}` },
-      items: sentItems.map(o => {
+      items: [...sentItems.map(o => {
         const qty = Number(o.Quantity) || 1;
         return {
           isFlattened: true,
@@ -413,16 +679,43 @@ const PosSalesScreen = ({
           amount: (Number(o.ItemPrice) || 0) * qty,
           subItems: o.Options ? String(o.Options).split(', ').filter(Boolean) : []
         };
-      }),
+      }), ...cartBillLines()],
       summary,
-      total: grandTotal.toLocaleString(),
-      totalAmount: grandTotal   // ยอดตัวเลขสำหรับ QR สแกนจ่ายท้ายบิล
-    });
+      total: amountDue.toLocaleString(),
+      totalAmount: amountDue   // ยอดตัวเลขสำหรับ QR สแกนจ่ายท้ายบิล (หัก Voucher แล้ว)
+    };
+    setPrebillBusy(true);
+    try {
+      const res = await onPrintPreBill(order);
+      // พิมพ์ไม่ออก = ไม่ล็อก กดพิมพ์ใหม่ได้
+      if (res && res.printed) { try { localStorage.setItem(key, sig); } catch { /* ไม่มีที่เก็บ */ } setPrebillTick(n => n + 1); }
+    } finally { setPrebillBusy(false); }
   };
 
   // ชำระเงินได้เฉพาะของที่ส่งครัวแล้ว — ของในตะกร้าที่ยังไม่ส่งจะไม่อยู่ในบิล
   // ถ้าปล่อยให้กดชำระทั้งที่ยังมีของค้างในตะกร้า ของนั้นจะหายไปพร้อมการปิดโต๊ะ
-  const handleCheckoutClick = () => {
+  // ก่อนชำระเงิน/พิมพ์ใบแจ้งยอด: โต๊ะที่ยังจับเวลาอยู่ต้องหยุดก่อน ค่าบริการจึงจะเข้าบิล
+  const tableTimers = timersOf(tableNumber);
+  const stopTimersFirst = async (what) => {
+    if (!tableTimers.length) return false;
+    if (!window.confirm(t(
+      `โต๊ะ ${tableNumber} ยังจับเวลาอยู่ ${tableTimers.length} รายการ (${tableTimers.map(s => s.menuName).join(', ')})\nหยุดเวลาทั้งหมดและลงค่าบริการเข้าบิลก่อน${what}?`,
+      `Table ${tableNumber} still has ${tableTimers.length} running timer(s). Stop them and add to the bill first?`))) return true;
+    setTimerBusy(true);
+    try {
+      await timedApi('stopTableTimers', { branchId, tableNumber });
+      notifyTimedChanged();
+      await refreshTimed();
+      if (onRefresh) await onRefresh();
+      alert(t(`หยุดเวลาแล้ว ค่าบริการเข้าบิลแล้ว — ตรวจยอดแล้วกด${what}อีกครั้ง`, 'Timers stopped and billed — check the bill and press again.'));
+    } catch (e) {
+      alert(e.message);
+    } finally { setTimerBusy(false); }
+    return true;
+  };
+
+  const handleCheckoutClick = async () => {
+    if (await stopTimersFirst(t('ชำระเงิน', ' pay'))) return;
     if (cart.length > 0) {
       alert(t(
         `ยังมีรายการในตะกร้าอีก ${cart.length} รายการที่ยังไม่ได้ส่งครัว\nกรุณากด "ส่งรายการอาหาร" ก่อน แล้วจึงชำระเงิน`,
@@ -434,7 +727,9 @@ const PosSalesScreen = ({
       alert(t('โต๊ะนี้ยังไม่มีรายการอาหารที่ต้องชำระ', 'This table has nothing to pay for yet.'));
       return;
     }
-    onCheckout(sentItems, sentTotal, selectedDiscount, member ? { member, couponRef: couponRef.current } : null);
+    onCheckout(sentItems, sentTotal, selectedDiscount, (member || vouchers.length)
+      ? { member: member || null, couponRef: member ? couponRef.current : null, vouchers, voucherRef: vouchers.length ? voucherRef.current : null }
+      : null);
   };
 
   // สรุปยอดหลังหักส่วนลด (ใช้ทั้งหน้าต่างสมาชิกและหน้าต่างส่วนลด)
@@ -470,6 +765,14 @@ const PosSalesScreen = ({
 
   // ── เมนู "เพิ่มเติม" บนแถบบน ──
   const [moreOpen, setMoreOpen] = useState(false);
+  const [showSoldOut, setShowSoldOut] = useState(false);
+  const [showQrClose, setShowQrClose] = useState(false);
+  const qrClosed = !!(kioskClosed && (kioskClosed.table || kioskClosed.takeaway || (Array.isArray(kioskClosed.tables) && kioskClosed.tables.length)));
+  // ป้ายบนแถบบน: บอกพนักงานว่า QR ปิดอยู่ (กันลืมเปิดคืน)
+  const qrClosedLabel = !qrClosed ? '' : [
+    kioskClosed.table ? t('ทุกโต๊ะ', 'all tables') : (kioskClosed.tables && kioskClosed.tables.length ? t(`${kioskClosed.tables.length} โต๊ะ`, `${kioskClosed.tables.length} tables`) : ''),
+    kioskClosed.takeaway ? t('กลับบ้าน', 'take-away') : ''
+  ].filter(Boolean).join(' + ');
   const moreRef = useRef(null);
   useEffect(() => {
     if (!moreOpen) return;
@@ -481,20 +784,81 @@ const PosSalesScreen = ({
   // หมวดที่ตั้งเป็น "เฉพาะลูกค้า" ไม่แสดงในหน้าขายของพนักงาน
   const visibleCats = categories.filter(c => categoryVisibleFor(c, 'staff') && liveMenu.some(i => itemInCategory(i, c.slug)));
   const gridItems = liveMenu.filter(i => itemInCategory(i, activeCategory));
+  const soldOutCount = liveMenu.filter(i => i.isSoldOut === true).length;
 
   return (
     <div className="pos2">
+      {showSoldOut && (
+        <SoldOutModal
+          liveMenu={manualMenu}
+          categories={visibleCats}
+          itemInCategory={itemInCategory}
+          branchName={branchName || branch}
+          lang={lang}
+          onChanged={onMenuSoldOut}
+          onClose={() => setShowSoldOut(false)}
+        />
+      )}
+      {showQrClose && (
+        <QrCloseModal
+          state={kioskClosed}
+          tables={qrTables}
+          branchName={branchName || branch}
+          lang={lang}
+          onChanged={onKioskClosedChanged}
+          onClose={() => setShowQrClose(false)}
+        />
+      )}
       {/* ── แถบบนสุด ── */}
       <header className="pos2-top">
         <div className="pos2-brand">
-          <span className="pos2-shop">{t('เสน่ห์', 'SA-NAE')}</span>
-          {tableNumber && <span className="pos2-table-badge">{t('โต๊ะ', 'Table')} {tableNumber}</span>}
+                    <Wordmark size={22} stacked={false} />
+          {qrClosed && (
+            <button data-testid="qrclosed-pill" onClick={() => can('pos.qrClose') && onKioskClosedChanged && setShowQrClose(true)}
+              title={t('ลูกค้าสแกน QR สั่งเองไม่ได้ — กดเพื่อเปิดคืน', 'QR ordering is paused')}
+              style={{ background: '#fee2e2', color: '#b91c1c', border: '1.5px solid #fca5a5', borderRadius: 999, padding: '0.2rem 0.7rem', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' }}>
+              📵 {t('ปิด QR', 'QR off')}: {qrClosedLabel}
+            </button>
+          )}
+          {tableNumber && <span className="pos2-table-badge">{takeawayTile ? `🛍️ ${t('กลับบ้าน', 'Take-away')} ${shortBillNo(tableNumber)}` : `${t('โต๊ะ', 'Table')} ${tableNumber}`}</span>}
         </div>
 
         <div className="pos2-top-right">
+          {stockAlerts.length > 0 && (
+            <div className="pos2-more" ref={stockRef}>
+              <button className="pos2-btn pos2-stock-pill" onClick={() => setStockOpen(o => !o)}
+                title={t('เมนูที่ใกล้หมด / หมดสต็อก', 'Low / out of stock')}>
+                <AlertTriangle size={15} />
+                {(() => {
+                  const out = stockAlerts.filter(m => m.stock.status === 'OUT').length;
+                  const low = stockAlerts.length - out;
+                  return [low > 0 && t(`ใกล้หมด ${low}`, `Low ${low}`), out > 0 && t(`หมด ${out}`, `Out ${out}`)].filter(Boolean).join(' · ');
+                })()}
+              </button>
+              {stockOpen && (
+                <div className="pos2-more-menu pos2-stock-menu">
+                  <div className="pos2-stock-head">{t('สต็อกใกล้หมด — แจ้งหลังบ้านเติมของ', 'Low stock — tell the back office')}</div>
+                  {stockAlerts.map(m => (
+                    <div key={m.id} className={`pos2-stock-row ${m.stock.status === 'OUT' ? 'out' : 'low'}`}>
+                      <span>{lang === 'th' ? m.name : (m.nameEn || m.name)}</span>
+                      <b>{m.stock.status === 'OUT' ? t('หมด', 'Out') : `${fmtQty(m.stock.current)} ${m.stock.unit}`}</b>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {/* หน้ารายละเอียดบิล เหลือไว้สำหรับงานที่ทำในแผงขวาไม่ได้ — ย้ายโต๊ะ / รวมโต๊ะ / แยกบิล */}
-          <button className="pos2-btn" onClick={onOpenBill} disabled={!tableNumber}>
+          {can('pos.move') && (
+          <button className="pos2-btn" onClick={onOpenBill} disabled={!tableNumber || takeawayTile}
+            title={takeawayTile ? t('ช่องบิล QR กลับบ้าน ย้าย/รวมโต๊ะไม่ได้ — ลูกค้ามารับแล้วกด "ชำระเรียบร้อย"', 'Take-away QR tile cannot be moved') : undefined}>
             <Receipt size={15} /> {t('ย้าย/รวมโต๊ะ', 'Move/Merge')}
+          </button>
+          )}
+          <button className="pos2-btn" onClick={() => setShowQueue(true)}
+            style={{ background: '#c8102e', color: '#fff', borderColor: '#c8102e' }}>
+            <Ticket size={15} /> {t('คิว', 'Queue')}
+            {queueWaiting > 0 && <span style={{ background: '#ef4444', color: '#fff', borderRadius: 999, padding: '0 7px', fontSize: '0.75rem', marginLeft: 4 }}>{queueWaiting}</span>}
           </button>
           {(isAdmin || isCashier) && (
             <button className="pos2-btn" onClick={onOpenAdmin}>
@@ -511,15 +875,31 @@ const PosSalesScreen = ({
                 <button onClick={() => { setMoreOpen(false); onRefresh(); }}>
                   <RefreshCw size={15} /> {isRefreshing ? t('กำลังโหลด...', 'Loading...') : t('รีเฟรชข้อมูล', 'Refresh')}
                 </button>
-                <button onClick={() => { setMoreOpen(false); onOpenSummary('daily'); }}>📊 {t('สรุปยอดขายวันนี้', 'Today sales')}</button>
-                <button onClick={() => { setMoreOpen(false); onOpenSummary('range'); }}>📅 {t('สรุปยอดขายระหว่างวัน', 'Sales by range')}</button>
-                {(isAdmin || isCashier) && onOpenTaxInvoice && (
+                {can('pos.summary') && <button onClick={() => { setMoreOpen(false); onOpenSummary('daily'); }}>📊 {t('สรุปยอดขายวันนี้', 'Today sales')}</button>}
+                {can('pos.summary') && <button onClick={() => { setMoreOpen(false); onOpenSummary('range'); }}>📅 {t('สรุปยอดขายระหว่างวัน', 'Sales by range')}</button>}
+                {can('pos.closeDay') && (
+                  <button onClick={() => { setMoreOpen(false); onOpenSummary('closeday'); }}>🖨️ {t('พิมพ์ใบปิดยอดวันนี้', 'Print daily close')}</button>
+                )}
+                {can('pos.taxInvoice') && onOpenTaxInvoice && (
                   <button onClick={() => { setMoreOpen(false); onOpenTaxInvoice(); }}>🧾 {t('ใบกำกับภาษี', 'Tax invoice')}</button>
                 )}
-                <button onClick={() => { setMoreOpen(false); onOpenWaste(); }}>🗑️ {t('บันทึกการทิ้ง', 'Waste')}</button>
-                {onOpenPrep && <button onClick={() => { setMoreOpen(false); onOpenPrep(); }}>🧑‍🍳 {t('บันทึกการเตรียม', 'Prep')}</button>}
-                {onOpenStockCount && <button onClick={() => { setMoreOpen(false); onOpenStockCount(); }}>📋 {t('บันทึกการนับสต็อก', 'Stock count')}</button>}
-                <button onClick={() => { setMoreOpen(false); onOpenKiosk(); }}>📱 {t('หน้าลูกค้าสั่งเอง', 'Customer kiosk')}</button>
+                {(can('pos.editBill') || can('pos.voidBill')) && onOpenVoidBill && (
+                  <button onClick={() => { setMoreOpen(false); onOpenVoidBill(); }}>🚫 {can('pos.voidBill') ? t('ยกเลิก/แก้ไขบิล (วันนี้)', 'Void / edit bill (today)') : t('แก้ไขบิล (วันนี้)', 'Edit bill (today)')}</button>
+                )}
+                {onMenuSoldOut && can('pos.soldOut') && (
+                  <button data-testid="more-soldout" onClick={() => { setMoreOpen(false); setShowSoldOut(true); }}>
+                    📦 {t('สินค้าหมด', 'Sold out')}
+                    {soldOutCount > 0 && <span style={{ marginLeft: 'auto', background: '#dc2626', color: '#fff', borderRadius: 999, padding: '0 8px', fontSize: '0.72rem', fontWeight: 800 }}>{soldOutCount}</span>}
+                  </button>
+                )}
+                {onKioskClosedChanged && can('pos.qrClose') && (
+                  <button data-testid="more-qrclose" onClick={() => { setMoreOpen(false); setShowQrClose(true); }}>
+                    📵 {t('ปิดรับออเดอร์ QR', 'Pause QR ordering')}
+                    {qrClosed && <span style={{ marginLeft: 'auto', background: '#dc2626', color: '#fff', borderRadius: 999, padding: '0 8px', fontSize: '0.72rem', fontWeight: 800 }}>{t('ปิดอยู่', 'Off')}</span>}
+                  </button>
+                )}
+                {onOpenStockCount && can('pos.records') && <button onClick={() => { setMoreOpen(false); onOpenStockCount(); }}>📋 {t('บันทึกการนับสต็อก', 'Stock count')}</button>}
+                {can('pos.kiosk') && <button onClick={() => { setMoreOpen(false); onOpenKiosk(); }}>📱 {t('หน้าลูกค้าสั่งเอง', 'Customer kiosk')}</button>}
                 <button onClick={() => { setMoreOpen(false); setLang(lang === 'th' ? 'en' : 'th'); }}>
                   <Globe size={15} /> {lang === 'th' ? 'English' : 'ภาษาไทย'}
                 </button>
@@ -593,20 +973,28 @@ const PosSalesScreen = ({
             </div>
 
             <div className="pos2-table-list">
-              {tablesInZone.map(name => {
+              {sortedTables.map(name => {
                 const st = tableState(name);
                 const current = sameTable(name, tableNumber);
                 return (
                   <button
                     key={name}
-                    className={`pos2-table ${st.status} ${current ? 'current' : ''}`}
+                    data-testid={isQrTakeawayTable(name) ? 'pos-takeaway-tile' : undefined}
+                    title={isQrTakeawayTable(name) ? `${name} · ${t('ลูกค้าสแกน QR กลับบ้าน จ่ายแล้ว รอมารับ', 'Take-away QR · paid, waiting for pickup')}` : undefined}
+                    className={`pos2-table ${st.status} ${isQrTakeawayTable(name) ? 'qrtake' : ''} ${current ? 'current' : ''}`}
                     onClick={() => handleTableClick(name)}
                   >
+                    {isQrTakeawayTable(name) && <span className="pos2-table-qrtag">QR</span>}
                     <b>
-                      <span className="pos2-table-no">{name}</span>
-                      {st.count > 0 && (
+                      <span className="pos2-table-no">{isQrTakeawayTable(name) ? shortBillNo(name) : name}</span>
+                      {st.count > 0 && !isQrTakeawayTable(name) && (
                         <span className="pos2-table-count" title={t('จำนวนออเดอร์', 'Orders')}>
                           {st.count}
+                        </span>
+                      )}
+                      {st.timers > 0 && (
+                        <span className="pos2-table-count" style={{ background: '#16a34a' }} title={t('กำลังจับเวลา', 'Timers running')}>
+                          ⏱{st.timers > 1 ? st.timers : ''}
                         </span>
                       )}
                     </b>
@@ -614,7 +1002,7 @@ const PosSalesScreen = ({
                       {st.status === 'free'
                         ? t('ว่าง', 'Free')
                         : st.status === 'prepaid'
-                          ? `💳 ${t('จ่ายแล้ว', 'Paid')}`
+                          ? (isQrTakeawayTable(name) ? `💳 ${t('จ่ายแล้ว · รอรับ', 'Paid · pickup')}` : `💳 ${t('จ่ายแล้ว', 'Paid')}`)
                           : `${st.mins} ${t('นาที', 'min')}`}
                     </small>
                   </button>
@@ -652,6 +1040,10 @@ const PosSalesScreen = ({
                   displayPrice={Number(resolvePrice(item)?.price) || 0}
                   disabled={isUnpriced(item)}
                   disabledReason={unpricedNote()}
+                  soldOut={item.isSoldOut === true}
+                  stock={item.stock}
+                  timedLabel={isTimedMenu(item) ? perBlockLabel(item.timePricing) : ''}
+                  timedRunning={isTimedMenu(item) ? timedSessions.filter(s => String(s.menuId) === String(item.id)).length : 0}
                   onOrderClick={guardedOrderClick}
                   memberLocked={item.memberOnly === true && (!member || staffLeft(item) === 0)}
                   onDecreaseClick={onDecreaseQuantity}
@@ -669,9 +1061,9 @@ const PosSalesScreen = ({
         <aside className="pos2-cart">
           {/* เลขโต๊ะของบิลที่กำลังคีย์อยู่ — กันคีย์ผิดโต๊ะเวลาสายตาอยู่ที่แผงขวา */}
           <div className={`pos2-cart-table ${tableNumber ? '' : 'empty'}`}>
-            <span className="pos2-cart-table-label">🪑 {t('โต๊ะ', 'Table')}</span>
-            <span className="pos2-cart-table-no">
-              {tableNumber || t('ยังไม่ได้เลือก', 'not selected')}
+            <span className="pos2-cart-table-label">{takeawayTile ? `🛍️ ${t('กลับบ้าน (QR)', 'Take-away QR')}` : `🪑 ${t('โต๊ะ', 'Table')}`}</span>
+            <span className="pos2-cart-table-no" title={takeawayTile ? tableNumber : undefined}>
+              {takeawayTile ? `${t('บิล', 'Bill')} ${shortBillNo(tableNumber)}` : (tableNumber || t('ยังไม่ได้เลือก', 'not selected'))}
             </span>
           </div>
           <div className="pos2-cart-head">
@@ -712,13 +1104,15 @@ const PosSalesScreen = ({
                   {searchResults.map(m => (
                     <button
                       key={m.id}
-                      className={isUnpriced(m) ? 'unavailable' : ''}
-                      disabled={isUnpriced(m)}
-                      title={isUnpriced(m) ? unpricedNote() : undefined}
+                      className={isUnpriced(m) || m.isSoldOut === true ? 'unavailable' : ''}
+                      disabled={isUnpriced(m) || m.isSoldOut === true}
+                      title={m.isSoldOut === true ? t('สินค้าหมด', 'Sold out') : isUnpriced(m) ? unpricedNote() : undefined}
                       onClick={() => { guardedOrderClick(m); setQuery(''); }}
                     >
                       <span>{lang === 'th' ? m.name : (m.nameEn || m.name)}</span>
-                      {isUnpriced(m)
+                      {m.isSoldOut === true
+                        ? <b className="unavailable soldout">{t('สินค้าหมด', 'Sold out')}</b>
+                        : isUnpriced(m)
                         ? <b className="unavailable">{t('ยังไม่ตั้งราคา', 'No price')}</b>
                         : <b>฿{Number(resolvePrice(m)?.price || 0).toLocaleString()}</b>}
                     </button>
@@ -763,6 +1157,9 @@ const PosSalesScreen = ({
               </>
             )}
 
+            {/* ── เมนูคิดตามเวลาที่กำลังจับเวลาของโต๊ะนี้ ── */}
+            <TimerPanel sessions={tableTimers} offset={timedOffset} lang={lang} onStopped={onRefresh} />
+
             {/* ── ของที่ส่งครัวไปแล้ว = บิลของโต๊ะนี้ ── */}
             {sentItems.length > 0 && (
               <>
@@ -770,15 +1167,24 @@ const PosSalesScreen = ({
                   <span>🍽️ {t('ส่งครัวแล้ว', 'Sent to kitchen')} ({sentItems.length})</span>
                   <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                     <b>฿{sentTotal.toLocaleString()}</b>
-                    <button
-                      className="pos2-reprint"
-                      title={t('พิมพ์ใบครัวซ้ำ (กระดาษติด/ใบหาย)', 'Reprint kitchen ticket')}
-                      onClick={() => onPrintKitchen(sentItems)}
-                    >
-                      <Printer size={13} />
-                    </button>
+                    {/* ใบครัวพิมพ์ได้ครั้งเดียว — พิมพ์ซ้ำได้เฉพาะผู้จัดการ (สำเนา ไม่ต้องทำเพิ่ม) */}
+                    {isAdmin && (
+                      <button
+                        className="pos2-reprint"
+                        title={t('พิมพ์สำเนาใบครัว — ใบมีแถบ "สำเนา ไม่ต้องทำเพิ่ม" (ผู้จัดการ)', 'Print a kitchen copy (manager)')}
+                        onClick={() => { if (window.confirm(t('พิมพ์สำเนาใบครัวของทุกรายการที่ส่งแล้ว?\nใบจะมีแถบ "สำเนา — ไม่ต้องทำเพิ่ม" ครัวไม่ต้องทำซ้ำ', 'Print a kitchen copy of all sent items?'))) onPrintKitchen(sentItems, 'copy'); }}
+                      >
+                        <Printer size={13} />
+                      </button>
+                    )}
                   </span>
                 </div>
+                {sentItems.some(isKitchenFailed) && (
+                  <button className="pos2-kitchen-retry" onClick={() => onPrintKitchen(sentItems.filter(isKitchenFailed), 'retry')}
+                    style={{ width: '100%', margin: '0.25rem 0 0.4rem', padding: '0.55rem 0.7rem', borderRadius: 10, border: '1.5px solid #dc2626', background: '#fef2f2', color: '#b91c1c', fontWeight: 800, fontFamily: 'inherit', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
+                    <Printer size={15} /> {t(`ใบครัวยังไม่ออก ${sentItems.filter(isKitchenFailed).length} รายการ — กดพิมพ์ใบครัว`, `Kitchen ticket not printed (${sentItems.filter(isKitchenFailed).length}) — print now`)}
+                  </button>
+                )}
                 {sentItems.map((o, idx) => (
                   <div
                     key={`${o.SessionId}-${o.ItemName}-${idx}`}
@@ -794,9 +1200,15 @@ const PosSalesScreen = ({
                     </div>
                     {o.Options && <div className="pos2-line-opt">{o.Options}</div>}
                     <div className="pos2-line-bottom">
-                      <span style={{ fontSize: '0.72rem', color: '#7a7a7a', fontWeight: 700 }}>
-                        {t('ส่งครัวแล้ว · แตะเพื่อจัดการ', 'sent · tap to manage')}
-                      </span>
+                      {isKitchenFailed(o) ? (
+                        <span style={{ fontSize: '0.72rem', color: '#dc2626', fontWeight: 800 }}>
+                          ⚠️ {t('ใบครัวยังไม่ออก · แตะเพื่อพิมพ์', 'ticket not printed · tap to print')}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '0.72rem', color: '#7a7a7a', fontWeight: 700 }}>
+                          🔒 {t('พิมพ์ใบครัวแล้ว · แตะเพื่อจัดการ', 'ticket printed · tap to manage')}
+                        </span>
+                      )}
                       <div className="pos2-line-price">
                         ฿{((Number(o.ItemPrice) || 0) * (Number(o.Quantity) || 1)).toLocaleString()}
                       </div>
@@ -812,26 +1224,42 @@ const PosSalesScreen = ({
               </>
             )}
 
-            {cart.length === 0 && sentItems.length === 0 && paidItems.length === 0 ? (
+            {cart.length === 0 && sentItems.length === 0 && paidItems.length === 0 && tableTimers.length === 0 ? (
               <div className="pos2-cart-empty">{t('ยังไม่มีรายการ — แตะเมนูเพื่อเพิ่ม', 'No items yet — tap a menu item')}</div>
-            ) : cart.map(item => (
-              <div key={item.cartId} className="pos2-line-item">
+            ) : cart.map(item => {
+              // ชุดจากป๊อปอัพเดียวกัน (จานหลัก + รายการพ่วง/ของแถม) — ถังขยะรายการไหนก็ลบทั้งชุด
+              const setSize = item.groupId ? cart.filter(x => x.groupId === item.groupId).length : 0;
+              const inSet = setSize > 1;
+              const setChild = inSet && !item.isSetMain;
+              return (
+              <div key={item.cartId} className="pos2-line-item"
+                style={inSet ? { borderLeft: '4px solid #c8102e', ...(setChild ? { marginLeft: 14, marginTop: -4, background: '#fdf2f4' } : {}) } : undefined}>
                 <div className="pos2-line-top">
                   <div className="pos2-line-name">
+                    {setChild && <span style={{ color: '#a50d25', fontWeight: 900 }}>↳ </span>}
                     {lang === 'th' ? item.food.name : (item.food.nameEn || item.food.name)}
                     {item.food.priceName && <span className="pos2-tag">{item.food.priceName}</span>}
+                    {inSet && item.isSetMain && <span className="pos2-tag" style={{ background: '#fbe0e4', color: '#8e0b20' }}>{t(`ชุด ${setSize} รายการ`, `set of ${setSize}`)}</span>}
                   </div>
-                  <button className="pos2-icon-btn" onClick={() => onRemoveFromCart(item.cartId)} title={t('ลบ', 'Remove')}>
+                  <button className="pos2-icon-btn" onClick={() => onRemoveFromCart(item.cartId)}
+                    title={inSet ? t(`ลบทั้งชุด (${setSize} รายการ)`, `Remove the whole set (${setSize})`) : t('ลบ', 'Remove')}>
                     <Trash2 size={15} />
                   </button>
                 </div>
                 {optionText(item) && <div className="pos2-line-opt">{optionText(item)}</div>}
+                {(() => { const n = stockNote(item.food); return n ? <div className={`pos2-line-stock ${n.cls}`}>{n.text}</div> : null; })()}
                 <div className="pos2-line-bottom">
+                  {setChild ? (
+                    <span style={{ fontSize: '0.75rem', color: '#8e0b20', fontWeight: 800 }}>
+                      {item.quantity || 1}× · {t('จำนวนตามชุด', 'follows the set')}
+                    </span>
+                  ) : (
                   <div className="pos2-qty">
                     <button onClick={() => onUpdateQuantity(item.cartId, -1)} disabled={(item.quantity || 1) <= 1}><Minus size={14} /></button>
                     <span>{item.quantity || 1}</span>
                     <button onClick={() => onUpdateQuantity(item.cartId, 1)}><Plus size={14} /></button>
                   </div>
+                  )}
                   <div className="pos2-line-price">฿{(unitPrice(item) * (item.quantity || 1)).toLocaleString()}</div>
                 </div>
                 <input
@@ -841,7 +1269,8 @@ const PosSalesScreen = ({
                   placeholder={t('📝 หมายเหตุ เช่น ไม่ใส่ผัก', '📝 Note e.g. no veggies')}
                 />
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="pos2-cart-foot">
@@ -870,15 +1299,22 @@ const PosSalesScreen = ({
                   ? `${selectedDiscount.name} -฿${discountAmount.toLocaleString()}`
                   : t('ส่วนลด', 'Discount')}</span>
               </button>
-              <button
-                className="pos2-tool"
-                onClick={handlePrintPreBill}
-                disabled={sentItems.length === 0}
-                title={t('พิมพ์ใบแจ้งยอดให้ลูกค้าตรวจก่อนชำระเงิน', 'Print a check bill for the customer')}
-              >
-                <Printer size={14} /> {t('ใบแจ้งยอด', 'Check bill')}
-              </button>
+              {crmOn && (
+                <button
+                  className="pos2-tool"
+                  onClick={() => { setVoucherErr(''); setShowVoucher(true); }}
+                  disabled={sentItems.length === 0}
+                  title={t('ชำระด้วย Voucher — ใบแจ้งยอดจะมี QR เฉพาะยอดที่ต้องจ่ายเพิ่ม', 'Pay with voucher')}
+                  style={{ minWidth: 0, ...(vouchers.length ? { borderColor: '#c8102e', color: '#6d28d9', background: '#f5f3ff' } : {}) }}
+                >
+                  <Ticket size={14} style={{ flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                    {vouchers.length ? `-฿${voucherTotal.toLocaleString()}` : 'Voucher'}
+                  </span>
+                </button>
+              )}
             </div>
+            {/* ปุ่มพิมพ์ใบแจ้งยอดย้ายไปแถวล่าง ก่อนปุ่มส่งรายการอาหาร */}
 
             <div className="pos2-sum">
               <span>{t('ส่งครัวแล้ว', 'Sent')}</span><b>฿{sentTotal.toLocaleString()}</b>
@@ -913,17 +1349,41 @@ const PosSalesScreen = ({
                 <b>+฿{vat.toLocaleString()}</b>
               </div>
             )}
+            {vouchers.map(v => (
+              <div key={v.id} className="pos2-sum" style={{ color: '#6d28d9' }}>
+                <span>Voucher {v.code}</span><b style={{ color: '#6d28d9' }}>-฿{Number(v.value).toLocaleString()}</b>
+              </div>
+            ))}
             <div className="pos2-grand">
               <span>{t('สุทธิ', 'Total')}</span>
               <b>฿{grandTotal.toLocaleString()}</b>
             </div>
+            {vouchers.length > 0 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fdf2f4', border: '1px solid #f5b5bf', borderRadius: 10, padding: '0.35rem 0.7rem', marginTop: '0.35rem' }}>
+                <span style={{ fontWeight: 800, color: '#7a0a1c' }}>{t('ลูกค้าต้องจ่ายเพิ่ม', 'Customer pays')}</span>
+                <b style={{ fontSize: '1.3rem', color: amountDue > 0 ? '#c8102e' : '#16a34a' }}>฿{amountDue.toLocaleString()}</b>
+              </div>
+            )}
             <div className="pos2-actions">
-              {settledOnly ? (
+              {takeawayTile && paidItems.length > 0 && sentItems.length === 0 && cart.length === 0 && onCompleteTakeaway ? (
+                <button className="pos2-close-table" data-testid="pos-takeaway-complete" onClick={handleCompleteTakeaway} disabled={takeawayBusy}>
+                  ✅ {takeawayBusy ? t('กำลังบันทึก…', 'Saving…') : t(`ชำระเรียบร้อย · พิมพ์บิล ${shortBillNo(tableNumber)}`, `Paid · print bill ${shortBillNo(tableNumber)}`)}
+                </button>
+              ) : settledOnly ? (
                 <button className="pos2-close-table" onClick={handleCloseSettled}>
                   ✅ {t('เรียบร้อย — พิมพ์ใบเสร็จ แล้วคืนโต๊ะ', 'Done — print receipt & free table')}
                 </button>
               ) : (
                 <>
+                  {/* ลำดับการใช้: พิมพ์ใบแจ้งยอด (ลูกค้าตรวจ/สแกนจ่าย) → ส่งรายการอาหารเข้าครัว → ชำระเงิน */}
+                  <button className="pos2-prebill" onClick={handlePrintPreBill} disabled={(sentItems.length === 0 && cart.length === 0 && tableTimers.length === 0) || !tableNumber || (prebillLocked && tableTimers.length === 0) || prebillBusy || timerBusy}
+                    title={prebillLocked
+                      ? t('พิมพ์ใบแจ้งยอดของยอดนี้แล้ว — มีรายการเพิ่ม/ยกเลิก/ส่วนลด จึงพิมพ์ใหม่ได้ · ใบหายให้ผู้จัดการพิมพ์ซ้ำ', 'Already printed for this total')
+                      : t('พิมพ์ใบแจ้งยอดให้ลูกค้าตรวจ/สแกนจ่าย — รวมรายการที่ยังไม่ส่งครัว', 'Print a check bill (includes unsent items)')}>
+                    {prebillPrinted
+                      ? <>🔒 {t('พิมพ์ใบแจ้งยอดแล้ว', 'Check bill printed')}{isAdmin ? t(' · พิมพ์ซ้ำ', ' · reprint') : ''}</>
+                      : <>🧾 {prebillBusy ? t('กำลังพิมพ์…', 'Printing…') : t('พิมพ์ใบแจ้งยอด', 'Check bill')}{vouchers.length ? ` (QR ฿${amountDue.toLocaleString()})` : ''}</>}
+                  </button>
                   <button className="pos2-send" onClick={onSendOrder} disabled={cart.length === 0 || !tableNumber}>
                     ✅ {t('ส่งรายการอาหาร', 'Send order')}
                   </button>
@@ -1010,7 +1470,16 @@ const PosSalesScreen = ({
         </div>
       )}
 
+      {/* ── ระบบคิวหน้าร้าน ── */}
+      {showQueue && (
+        <QueuePanel branchId={branchId} tables={queueTables} onSeat={seatFromQueue}
+          staff={currentUser?.username || ''} onClose={() => setShowQueue(false)} />
+      )}
       {/* ── ส่วนลดของร้าน: ไม่ต้องสแกนสมาชิก ── */}
+      {showVoucher && (
+        <VoucherDialog tableNumber={tableNumber} total={grandTotal} vouchers={vouchers} busy={voucherBusy} error={voucherErr}
+          onAdd={addVoucher} onRemove={removeVoucher} onClose={() => setShowVoucher(false)} />
+      )}
       {showStoreDisc && (
         <div className="pos2-modal-overlay" onClick={() => setShowStoreDisc(false)}>
           <div className="pos2-modal" onClick={(e) => e.stopPropagation()}>
@@ -1075,22 +1544,32 @@ const PosSalesScreen = ({
             </p>
 
             <div className="pos2-action-list">
-              <button
-                className="pos2-action"
-                onClick={() => { onPrintKitchen([actionItem]); setActionItem(null); }}
-              >
-                <Printer size={17} /> {t('พิมพ์ใบครัวซ้ำ (เฉพาะรายการนี้)', 'Reprint this item')}
-              </button>
+              {isKitchenFailed(actionItem) ? (
+                <button
+                  className="pos2-action"
+                  style={{ borderColor: '#dc2626', color: '#b91c1c' }}
+                  onClick={() => { onPrintKitchen([actionItem], 'retry'); setActionItem(null); }}
+                >
+                  <Printer size={17} /> {t('พิมพ์ใบครัว (ใบยังไม่ออก)', 'Print kitchen ticket (not printed yet)')}
+                </button>
+              ) : isAdmin ? (
+                <button
+                  className="pos2-action"
+                  onClick={() => { onPrintKitchen([actionItem], 'copy'); setActionItem(null); }}
+                >
+                  <Printer size={17} /> {t('พิมพ์สำเนาใบครัว — ไม่ต้องทำเพิ่ม (ผู้จัดการ)', 'Print a kitchen copy (manager)')}
+                </button>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.7rem 0.85rem', borderRadius: 12, background: '#f8f8f8', border: '1px dashed #d0d0d0', color: '#5a5a5a', fontSize: '0.86rem', fontWeight: 600, lineHeight: 1.45 }}>
+                  🔒 {t('พิมพ์ใบครัวไปแล้ว (พิมพ์ได้ครั้งเดียว) — ใบหายให้ผู้จัดการพิมพ์สำเนา · ลูกค้าขอเปลี่ยน: ยกเลิกรายการนี้แล้วสั่งใหม่', 'Kitchen ticket already printed — ask a manager for a copy. To change: cancel this item and order again.')}
+                </div>
+              )}
               <button
                 className="pos2-action danger"
                 onClick={() => {
-                  if (window.confirm(t(
-                    `ยกเลิก "${actionItem.ItemName}" ออกจากบิลโต๊ะ ${tableNumber}?\n(ครัวอาจทำไปแล้ว — ควรแจ้งครัวด้วย)`,
-                    `Cancel "${actionItem.ItemName}" from this bill?`
-                  ))) {
-                    onDeleteTableItem(actionItem);
-                    setActionItem(null);
-                  }
+                  // ถามเหตุผลในหน้าต่างยกเลิกรายการ (App) — ต้องใส่ทุกครั้ง
+                  onDeleteTableItem(actionItem);
+                  setActionItem(null);
                 }}
               >
                 <Trash2 size={17} /> {t('ยกเลิกรายการนี้', 'Cancel this item')}

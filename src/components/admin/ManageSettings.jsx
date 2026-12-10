@@ -298,7 +298,7 @@ const ManageSettings = ({ users = [] }) => {
         </div>
         {/* Preview */}
         {(settings.serviceCharge.enabled || settings.vat.enabled) && (
-          <div style={{ background: 'rgba(200, 16, 46, 0.08)', border: '1px solid rgba(200, 16, 46, 0.25)', borderRadius: '14px', padding: '1.25rem', marginBottom: '1.5rem' }}>
+          <div style={{ background: 'rgba(200,16,46,0.08)', border: '1px solid rgba(200,16,46,0.25)', borderRadius: '14px', padding: '1.25rem', marginBottom: '1.5rem' }}>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.08em', margin: '0 0 0.85rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               <Info size={14} /> ตัวอย่างการคำนวณ (ฐาน ฿{exampleSubtotal})
             </p>
@@ -370,7 +370,7 @@ const ManageSettings = ({ users = [] }) => {
               onClick={() => { setSettings(prev => ({ ...prev, qrType: 'static' })); setSaved(false); }}
               style={{
                 flex: '1 1 48%', padding: '0.75rem', borderRadius: '10px',
-                background: (settings.qrType || 'dynamic') === 'static' ? 'rgba(200, 16, 46, 0.18)' : 'rgba(0,0,0,0.02)',
+                background: (settings.qrType || 'dynamic') === 'static' ? 'rgba(200,16,46,0.18)' : 'rgba(0,0,0,0.02)',
                 border: (settings.qrType || 'dynamic') === 'static' ? '1px solid var(--accent)' : '1px solid rgba(0,0,0,0.08)',
                 color: (settings.qrType || 'dynamic') === 'static' ? 'var(--text-main)' : 'var(--text-muted)',
                 fontWeight: '700', fontSize: '0.9rem', cursor: 'pointer', fontFamily: 'inherit'
@@ -432,22 +432,22 @@ const ManageSettings = ({ users = [] }) => {
               {/* ช่องกรอกชื่อร้านและชื่อบัญชีเพิ่มเติม */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '0.5rem', borderTop: '1px dashed rgba(0,0,0,0.1)', paddingTop: '0.75rem' }}>
                 <div>
-                  <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.82rem', marginBottom: '0.35rem' }}>ชื่อร้านค้าที่จะให้แสดงบนการ์ด QR (เช่น NARAI-KHANOY UNION MALL 4F.)</label>
+                  <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.82rem', marginBottom: '0.35rem' }}>ชื่อร้านค้าที่จะให้แสดงบนการ์ด QR (เช่น GOLFPLANET สาขาแรก)</label>
                   <input
                     type="text"
                     value={settings.qrShopName || ''}
                     onChange={(e) => { setSettings(prev => ({ ...prev, qrShopName: e.target.value })); setSaved(false); }}
-                    placeholder="เช่น NARAI-KHANOY UNION MALL 4F."
+                    placeholder="เช่น GOLFPLANET สาขาแรก"
                     style={{ width: '100%', padding: '0.55rem 0.75rem', background: '#ffffff', border: '1px solid rgba(0,0,0,0.15)', borderRadius: '8px', color: 'var(--text-main)', fontSize: '0.9rem', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }}
                   />
                 </div>
                 <div>
-                  <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.82rem', marginBottom: '0.35rem' }}>ชื่อบัญชีรับเงินที่จะให้แสดงบนการ์ด QR (เช่น ร้านเสน่ห์)</label>
+                  <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.82rem', marginBottom: '0.35rem' }}>ชื่อบัญชีรับเงินที่จะให้แสดงบนการ์ด QR (เช่น บจก. กอล์ฟแพลนเน็ต)</label>
                   <input
                     type="text"
                     value={settings.qrAccountName || ''}
                     onChange={(e) => { setSettings(prev => ({ ...prev, qrAccountName: e.target.value })); setSaved(false); }}
-                    placeholder="เช่น ร้านเสน่ห์"
+                    placeholder="เช่น บจก. กอล์ฟแพลนเน็ต"
                     style={{ width: '100%', padding: '0.55rem 0.75rem', background: '#ffffff', border: '1px solid rgba(0,0,0,0.15)', borderRadius: '8px', color: 'var(--text-main)', fontSize: '0.9rem', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }}
                   />
                 </div>
@@ -491,7 +491,7 @@ const ManageSettings = ({ users = [] }) => {
           )}
         </div>
         {/* QR แยกตามสาขา Card */}
-        <div style={{ background: 'rgba(200, 16, 46, 0.08)', border: '1px solid rgba(200, 16, 46, 0.25)', borderRadius: '16px', padding: '1.5rem', marginBottom: '1.5rem' }}>
+        <div style={{ background: 'rgba(200,16,46,0.08)', border: '1px solid rgba(200,16,46,0.25)', borderRadius: '16px', padding: '1.5rem', marginBottom: '1.5rem' }}>
           <div style={{ marginBottom: '1rem' }}>
             <h3 style={{ color: 'var(--text-main)', margin: '0 0 0.3rem', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <QrCode size={18} color="var(--accent-hover)" /> QR ชำระเงินแยกตามสาขา
@@ -526,7 +526,7 @@ const ManageSettings = ({ users = [] }) => {
               {Object.keys(branchQRMap).length > 0 && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '1rem' }}>
                   {Object.keys(branchQRMap).map(b => (
-                    <span key={b} style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)', background: 'rgba(200, 16, 46, 0.15)', border: '1px solid rgba(200, 16, 46, 0.3)', borderRadius: 20, padding: '0.2rem 0.65rem' }}>
+                    <span key={b} style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-main)', background: 'rgba(200,16,46,0.15)', border: '1px solid rgba(200,16,46,0.3)', borderRadius: 20, padding: '0.2rem 0.65rem' }}>
                       {b}
                     </span>
                   ))}
@@ -581,14 +581,14 @@ const ManageSettings = ({ users = [] }) => {
                         type="text"
                         value={curBranchQR.qrShopName || ''}
                         onChange={(e) => updateBranchQR('qrShopName', e.target.value)}
-                        placeholder="ชื่อร้านที่แสดงบนการ์ด QR (เช่น NARAI -KHANOY CENTURY)"
+                        placeholder="ชื่อร้านที่แสดงบนการ์ด QR (เช่น GOLFPLANET สาขาแรก)"
                         style={{ width: '100%', padding: '0.55rem 0.75rem', background: '#ffffff', border: '1px solid rgba(0,0,0,0.15)', borderRadius: 8, color: 'var(--text-main)', fontSize: '0.9rem', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }}
                       />
                       <input
                         type="text"
                         value={curBranchQR.qrAccountName || ''}
                         onChange={(e) => updateBranchQR('qrAccountName', e.target.value)}
-                        placeholder="ชื่อบัญชีรับเงิน (เช่น ร้านเสน่ห์)"
+                        placeholder="ชื่อบัญชีรับเงิน (เช่น บจก. กอล์ฟแพลนเน็ต)"
                         style={{ width: '100%', padding: '0.55rem 0.75rem', background: '#ffffff', border: '1px solid rgba(0,0,0,0.15)', borderRadius: 8, color: 'var(--text-main)', fontSize: '0.9rem', fontFamily: 'inherit', outline: 'none', boxSizing: 'border-box' }}
                       />
                     </div>

@@ -9,11 +9,11 @@
 //   4) หน้าเว็บดึง getPrintQueue?ids=… จนได้ผล แล้วขึ้นสถานะเหมือนพิมพ์ตรง
 //
 // งานที่ไม่มีใครมารับใน 10 นาที = หมดอายุ ไม่ให้ใบครัวเก่าพ่นออกมาทีหลังตอน Print Server เพิ่งเปิด
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import { query } from './db.js';
 import { branchForWrite, defaultBranchId } from './branch.js';
 import { deriveKey } from './auth.js';
-import { Buffer } from 'node:buffer';
 
 const PENDING_TTL_MIN = 10;     // ไม่มี Print Server มารับภายในนี้ = หมดอายุ
 const PRINTING_TTL_MIN = 3;     // รับไปแล้วไม่รายงานผลภายในนี้ = ถือว่าไม่สำเร็จ
@@ -23,11 +23,11 @@ const HEARTBEAT_EVERY_SEC = 20; // บันทึกเวลาที่ Print
 const MAX_PENDING = 100;        // กันคิวล้น (เช่น Print Server ปิดแล้วมีคนกดพิมพ์รัว ๆ)
 const MAX_PAYLOAD = 256 * 1024;
 const MAX_CLAIM = 5;
-const TYPES = new Set(['receipt', 'kitchen', 'prebill', 'taxinvoice', 'closeday']);
+const TYPES = new Set(['receipt', 'kitchen', 'prebill', 'taxinvoice', 'closeday', 'queue', 'timer']);
 
 const text = (v, max) => String(v ?? '').trim().slice(0, max);
 
-// Supabase: ตาราง PrintJobs / PrintAgents สร้างไว้แล้วตั้งแต่แรก
+// Supabase: ตาราง PrintJobs / PrintAgents สร้างไว้แล้วใน supabase/migrations
 const ensureTables = async () => {};
 
 const branchOf = async (data) => (await branchForWrite(data)) || '';
@@ -54,7 +54,7 @@ const housekeeping = async (branchId) => {
 
 const agentInfo = async (branchId) => {
   const res = await query(
-    `SELECT Agent, Version, LastSeen, CAST(EXTRACT(EPOCH FROM (SYSUTCDATETIME() - LastSeen)) AS INT) AS ago FROM dbo.PrintAgents WHERE BranchId = @b`,
+    `SELECT Agent, Version, LastSeen, DATEDIFF(SECOND, LastSeen, SYSUTCDATETIME()) AS ago FROM dbo.PrintAgents WHERE BranchId = @b`,
     { b: branchId }
   );
   const row = res.recordset[0];
@@ -87,7 +87,7 @@ export async function enqueuePrint(data) {
   // พิมพ์ได้เฉพาะเครื่องพิมพ์ที่บันทึกไว้ของสาขานี้ — กันคนนอกสั่งให้ Print Server ยิงข้อมูลไปเครื่องอื่นในวงแลนร้าน
   const main = await defaultBranchId();
   const printer = await query(
-    `SELECT name FROM dbo.Printers WHERE ip = @ip AND (BranchId = @b OR (BranchId IS NULL AND @b = @main)) LIMIT 1`,
+    `SELECT TOP (1) name FROM dbo.Printers WHERE ip = @ip AND (BranchId = @b OR (BranchId IS NULL AND @b = @main))`,
     { ip: printerIp, b: branchId, main: main || '' }
   );
   if (!printer.recordset.length) {
@@ -229,4 +229,108 @@ export async function reportPrintJob(data) {
     }
   );
   return { success: true, updated: res.rowsAffected[0] > 0 };
+}
+
+// ── Print Server ที่ดึงคิวใบครัว (พิมพ์ออเดอร์ QR อัตโนมัติ) ของแต่ละสาขา ──
+// ใช้ 2 อย่าง: (1) เครื่องที่ยืนยันเงินโอนจาก QR ติดต่อ Print Server ตรงไม่ได้ → รู้ว่ามี Print Server พิมพ์ให้อยู่แล้ว ไม่ต้องสั่งพิมพ์ซ้ำ
+//             (2) มี Print Server มากกว่า 1 เครื่องดึงใบครัวสาขาเดียวกัน = ใบครัวออกซ้ำ → เตือนที่หน้าตั้งค่าเครื่องพิมพ์
+// เก็บในหน่วยความจำพอ (หายตอนรีสตาร์ท API แล้วกลับมาเองในรอบดึงถัดไป)
+const KITCHEN_POLL_ACTIVE_SEC = 90;
+const kitchenPollers = new Map();     // branch → Map(agentKey → { at, agent, ip })
+export function noteKitchenPoll(branch, agent, ip, receipts = false) {
+  const b = String(branch || '');
+  const name = text(agent, 120);
+  const key = name || ('ip:' + text(ip, 64));
+  if (!kitchenPollers.has(b)) kitchenPollers.set(b, new Map());
+  kitchenPollers.get(b).set(key, { at: Date.now(), agent: name, ip: text(ip, 64), receipts: !!receipts });
+}
+// มี Print Server รุ่นที่พิมพ์ใบเสร็จของบิลสลิปผ่านเองดึงคิวสาขานี้อยู่ไหม (หน้าขายจะได้ไม่ต้องพิมพ์)
+export function receiptAutoPrintActive(branch) {
+  const b = String(branch || '').toLowerCase();
+  const cutoff = Date.now() - KITCHEN_POLL_ACTIVE_SEC * 1000;
+  for (const [key, m] of kitchenPollers) {
+    if (String(key).toLowerCase() !== b) continue;
+    for (const v of m.values()) if (v.receipts && v.at >= cutoff) return true;
+  }
+  return false;
+}
+export function kitchenAutoPrintStatus(branch) {
+  const b = String(branch || '');
+  const cutoff = Date.now() - KITCHEN_POLL_ACTIVE_SEC * 1000;
+  const list = [];
+  // Print Server ที่ไม่ได้ระบุสาขา (?branch= ว่าง) ดึงใบครัวทุกสาขา → นับด้วย
+  for (const key of new Set([b, ''])) {
+    const m = kitchenPollers.get(key);
+    if (!m) continue;
+    for (const [k, v] of m) {
+      if (v.at < cutoff) { m.delete(k); continue; }
+      list.push({ agent: v.agent || '', secondsAgo: Math.round((Date.now() - v.at) / 1000), allBranches: key === '' && b !== '' });
+    }
+  }
+  list.sort((x, y) => x.secondsAgo - y.secondsAgo);
+  return { active: list.length > 0, pollers: list };
+}
+
+// ── ใบครัวที่ Print Server พิมพ์อัตโนมัติไม่ออก (ลองครบแล้ว) → หน้าขายของสาขาขึ้นเตือน พร้อมปุ่มพิมพ์ใหม่ ──
+// Print Server ไม่มีคนล็อกอิน (ไม่ใช่ทุกร้านเปิดกุญแจคิวงานพิมพ์) จึงรับแจ้งแบบสาธารณะ แต่ต้องเป็นเลขบิลที่มีจริงของสาขานั้น
+// และเก็บได้จำกัดจำนวน — แย่สุดคือมีคนแจ้งปลอมให้บิลจริงขึ้นเตือน พนักงานกดปิดได้
+// เก็บในหน่วยความจำ (รีสตาร์ท API แล้วหาย — ใบครัวที่ค้างก่อนหน้านั้นต้องดูที่เครื่องพิมพ์เอง)
+const KITCHEN_FAIL_TTL_MS = 12 * 60 * 60 * 1000;
+const KITCHEN_FAIL_MAX = 30;
+const kitchenFails = new Map();   // branch (ตัวเล็ก) → [{ id, orderNumber, at, agent, error, tickets }]
+const failKey = (b) => String(b || '').trim().toLowerCase();
+const pruneFails = (key) => {
+  const cutoff = Date.now() - KITCHEN_FAIL_TTL_MS;
+  const list = (kitchenFails.get(key) || []).filter(f => f.at >= cutoff);
+  kitchenFails.set(key, list);
+  return list;
+};
+const cleanTicket = (t) => {
+  if (!t || typeof t !== 'object') return null;
+  const ip = text(t.ip, 64);
+  const od = t.orderData && typeof t.orderData === 'object' ? t.orderData : null;
+  if (!ip || !od || !Array.isArray(od.items) || !od.items.length) return null;
+  const json = JSON.stringify(od);
+  if (json.length > 20000) return null;
+  return {
+    ip,
+    printer: text(t.printer, 80) || ip,
+    error: text(t.error, 300),
+    items: od.items.slice(0, 40).map(i => text(i && (i.name || (i.food && i.food.name)), 120)).filter(Boolean),
+    orderData: JSON.parse(json)
+  };
+};
+
+export async function reportKitchenPrintFail(data) {
+  const orderNumber = text(data.orderNumber, 40);
+  if (!orderNumber) return { success: false, error: 'ไม่มีเลขบิล' };
+  const tickets = (Array.isArray(data.tickets) ? data.tickets.slice(0, 10) : []).map(cleanTicket).filter(Boolean);
+  if (!tickets.length) return { success: false, error: 'ไม่มีใบที่พิมพ์ไม่ออก' };
+  const branch = text(data.branch, 64);
+  const res = await query(
+    `SELECT TOP (1) BranchId FROM dbo.Orders WHERE OrderNumber = @n${branch ? ' AND BranchId = @b' : ''}`,
+    { n: orderNumber, ...(branch ? { b: branch } : {}) }
+  );
+  if (!res.recordset.length) return { success: false, error: 'ไม่พบบิลนี้' };
+  const key = failKey(res.recordset[0].BranchId || branch);
+  const list = pruneFails(key).filter(f => f.orderNumber !== orderNumber);
+  list.unshift({
+    id: crypto.randomUUID(), orderNumber, at: Date.now(),
+    agent: text(data.agent, 120), error: text(data.error, 500), tickets
+  });
+  kitchenFails.set(key, list.slice(0, KITCHEN_FAIL_MAX));
+  return { success: true };
+}
+
+export function getKitchenPrintFails(params = {}) {
+  const list = pruneFails(failKey(params.branch));
+  return { success: true, fails: list.map(f => ({ ...f, at: new Date(f.at).toISOString() })) };
+}
+
+export function dismissKitchenPrintFail(data) {
+  const key = failKey(data.branchId || data.branch);
+  const id = text(data.id, 60);
+  const list = pruneFails(key);
+  kitchenFails.set(key, list.filter(f => f.id !== id));
+  return { success: true, removed: list.length !== kitchenFails.get(key).length };
 }

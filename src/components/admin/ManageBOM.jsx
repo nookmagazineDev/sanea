@@ -4,18 +4,25 @@ import {
   Package, RefreshCw, Upload, ChevronRight, Edit2, X
 } from 'lucide-react';
 import { API_URL } from '../../utils/api';
+import { isMenuStockItem } from '../../utils/stockMode';
 
 // ─── Helper: derive current BOM rows for selectedMenuId from bomConfig ───────
 const getBomRows = (bomConfig, menuId) =>
   menuId ? (bomConfig[String(menuId)] || []) : [];
 
-const ManageBOM = () => {
+// สูตรอาหาร (BOM) — ใช้กับเมนูอาหารเท่านั้น
+// เมนูในหมวดที่ตั้ง "นับที่ตัวเมนู" (เครื่องดื่ม) ไม่ขึ้นที่นี่ — นับสต็อกที่ หลังบ้าน › สต๊อก › ตั้ง / ปรับสต็อกเครื่องดื่ม
+// menu / categories มาจาก App (ข้อมูลล่าสุดจาก getStatic)
+const ManageBOM = ({ menu = [], categories = [] }) => {
 
   // ─── Tabs ────────────────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState('bom'); // 'bom' | 'ingredients'
 
   // ─── Data ────────────────────────────────────────────────────────────────
-  const [menuItems, setMenuItems]     = useState([]);
+  const menuItems = Array.isArray(menu) ? menu : [];
+  // เมนูที่ตั้งสูตรได้ = ไม่ใช่เมนูในหมวดเครื่องดื่ม · วัตถุดิบที่รหัสตรงกับเมนู = สต็อกของเครื่องดื่ม (จัดการที่หน้าสต็อกเครื่องดื่ม)
+  const foodMenu = menuItems.filter(m => !isMenuStockItem(m, categories));
+  const menuIdSet = new Set(menuItems.map(m => String(m.id)));
   const [ingredients, setIngredients] = useState([]);
   const [bomConfig, setBomConfig]     = useState({}); // { [menuId]: [{ingId,ingName,qty,unit,costPerUnit}] }
 
@@ -33,25 +40,34 @@ const ManageBOM = () => {
   const [loading, setLoading] = useState(true);
 
   // ─── Init ────────────────────────────────────────────────────────────────
-  useEffect(() => { init(); }, []);
-
   const init = async () => {
     setLoading(true);
-    // Menu
+    // สูตรจากเซิร์ฟเวอร์เป็นหลัก (ทุกเครื่องเห็นชุดเดียวกัน) — โหลดไม่ได้ค่อยใช้ที่จำไว้ในเครื่อง
+    let loadedFromServer = false;
     try {
-      const cached = localStorage.getItem('gas_all_data');
-      if (cached) {
-        const data = JSON.parse(cached);
-        if (Array.isArray(data.menu)) setMenuItems(data.menu);
+      const resp = await fetch(API_URL + '?action=getBOM');
+      const data = await resp.json();
+      if (data && data.success && Array.isArray(data.rows)) {
+        const cfg = {};
+        data.rows.forEach(r => {
+          const k = String(r.menuId);
+          if (!cfg[k]) cfg[k] = [];
+          cfg[k].push({ ingId: r.ingId || '', ingName: r.ingName || '', qty: r.qty ?? '', unit: r.unit || '', costPerUnit: r.costPerUnit ?? '' });
+        });
+        setBomConfig(cfg);
+        localStorage.setItem('bom_config', JSON.stringify(cfg));
+        loadedFromServer = true;
       }
-    } catch(e) {}
-    // BOM config
-    try {
-      const stored = localStorage.getItem('bom_config');
-      if (stored) setBomConfig(JSON.parse(stored));
-    } catch(e) {}
+    } catch(e) { /* ออฟไลน์ — ใช้ที่จำไว้ */ }
+    if (!loadedFromServer) {
+      try {
+        const stored = localStorage.getItem('bom_config');
+        if (stored) setBomConfig(JSON.parse(stored));
+      } catch(e) {}
+      setSyncStatus('offline');
+    }
     // Ingredients
-    await fetchIngredients(false);
+    await fetchIngredients(true);
     setLoading(false);
   };
 
@@ -68,9 +84,16 @@ const ManageBOM = () => {
         setIngredients(data.ingredients);
         localStorage.setItem('bom_ingredients', JSON.stringify(data.ingredients));
       }
-    } catch(e) { /* GAS may not have this action yet */ }
+    } catch(e) {
+      // ออฟไลน์ — ใช้รายการที่จำไว้ในเครื่อง
+      if (stored) { try { setIngredients(JSON.parse(stored)); } catch { /* ข้าม */ } }
+    }
     setIngLoading(false);
   };
+
+  // โหลดครั้งแรกตอนเปิดหน้า
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { init(); }, []);
 
   // ─── Derived ─────────────────────────────────────────────────────────────
   const selectedMenu = menuItems.find(m => String(m.id) === String(selectedMenuId));
@@ -81,14 +104,15 @@ const ManageBOM = () => {
   const grossProfit = menuPrice - totalCost;
   const margin      = menuPrice > 0 ? (grossProfit / menuPrice) * 100 : 0;
 
-  const bomMenuCount = Object.keys(bomConfig).filter(k => (bomConfig[k] || []).length > 0).length;
+  const bomMenuCount = foodMenu.filter(m => (bomConfig[String(m.id)] || []).length > 0).length;
 
-  const filteredMenu = menuItems.filter(m => {
+  const filteredMenu = foodMenu.filter(m => {
     const s = searchTerm.toLowerCase();
     return (m.name || '').toLowerCase().includes(s) || (m.nameEn || '').toLowerCase().includes(s);
   });
 
-  const filteredIngredients = ingredients.filter(i => {
+  const rawIngredients = ingredients.filter(i => !menuIdSet.has(String(i.id)));
+  const filteredIngredients = rawIngredients.filter(i => {
     const s = ingSearch.toLowerCase();
     return (i.name || '').toLowerCase().includes(s) || (i.id || '').toLowerCase().includes(s);
   });
@@ -124,19 +148,24 @@ const ManageBOM = () => {
     updateBomState(selectedMenuId, currentBom.filter((_, i) => i !== index));
   };
 
-  const saveBomForMenu = () => {
+  const saveBomForMenu = async () => {
     const newConfig = { ...bomConfig, [String(selectedMenuId)]: currentBom };
     localStorage.setItem('bom_config', JSON.stringify(newConfig));
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
+    const ok = await syncToGAS(newConfig);
+    if (ok) {
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
+    }
   };
 
   // ─── Sync all BOM to GAS ─────────────────────────────────────────────────
-  const syncToGAS = async () => {
+  // บันทึกสูตรทั้งหมดขึ้นเซิร์ฟเวอร์ (เซิร์ฟเวอร์แทนที่ทั้งชุด) — ส่งเฉพาะเมนูอาหาร
+  const syncToGAS = async (config = bomConfig) => {
+    if (syncStatus === 'offline' && !window.confirm('ยังโหลดสูตรจากเซิร์ฟเวอร์ไม่ได้ — บันทึกทับด้วยสูตรที่อยู่ในเครื่องนี้ไหม?')) return false;
     setSyncStatus('syncing');
     const rows = [];
-    menuItems.forEach(m => {
-      (bomConfig[String(m.id)] || []).forEach(row => {
+    foodMenu.forEach(m => {
+      (config[String(m.id)] || []).forEach(row => {
         if (row.ingId || row.ingName) {
           rows.push({
             menuId:       String(m.id),
@@ -151,18 +180,22 @@ const ManageBOM = () => {
         }
       });
     });
+    let ok = false;
     try {
-      await fetch(API_URL, {
+      const resp = await fetch(API_URL, {
         method: 'POST',
-        mode: 'no-cors',
         headers: { 'Content-Type': 'text/plain' },
         body: JSON.stringify({ action: 'saveBOM', rows })
       });
-      setSyncStatus('ok');
+      const data = await resp.json().catch(() => null);
+      ok = !!(data && data.success);
+      if (!ok) alert('บันทึกสูตรไม่สำเร็จ: ' + ((data && data.error) || `HTTP ${resp.status}`));
     } catch(e) {
-      setSyncStatus('error');
+      alert('บันทึกสูตรไม่สำเร็จ — เช็กอินเทอร์เน็ต');
     }
+    setSyncStatus(ok ? 'ok' : 'error');
     setTimeout(() => setSyncStatus(null), 3500);
+    return ok;
   };
 
   // ─── Ingredient CRUD ─────────────────────────────────────────────────────
@@ -175,10 +208,10 @@ const ManageBOM = () => {
     localStorage.setItem('bom_ingredients', JSON.stringify(newList));
     fetch(API_URL, {
       method: 'POST',
-      mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ action: 'upsertIngredient', ingredient: normalized })
-    }).catch(console.error);
+    }).then(r => r.json()).then(d => { if (!d || !d.success) alert('บันทึกวัตถุดิบไม่สำเร็จ: ' + ((d && d.error) || '')); })
+      .catch(() => alert('บันทึกวัตถุดิบไม่สำเร็จ — เช็กอินเทอร์เน็ต'));
     setEditingIng(null);
   };
 
@@ -189,10 +222,10 @@ const ManageBOM = () => {
     localStorage.setItem('bom_ingredients', JSON.stringify(newList));
     fetch(API_URL, {
       method: 'POST',
-      mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ action: 'deleteIngredient', id })
-    }).catch(console.error);
+    }).then(r => r.json()).then(d => { if (!d || !d.success) alert('ลบวัตถุดิบไม่สำเร็จ: ' + ((d && d.error) || '')); })
+      .catch(() => alert('ลบวัตถุดิบไม่สำเร็จ — เช็กอินเทอร์เน็ต'));
   };
 
   // ─── UI helpers ──────────────────────────────────────────────────────────
@@ -227,23 +260,25 @@ const ManageBOM = () => {
         <div>
           <h1>
             <FlaskConical size={26} style={{ verticalAlign: 'middle', marginRight: 8 }} />
-            จัดการ BOM (สูตรวัตถุดิบ)
+            สูตรอาหาร (BOM)
           </h1>
-          <p>กำหนดส่วนผสมและปริมาณวัตถุดิบต่อจาน — ใช้คำนวณต้นทุนและตัดสต็อกอัตโนมัติ</p>
+          <p>กำหนดวัตถุดิบต่อจานของเมนูอาหาร — ปิดบิลแล้วตัดสต็อกวัตถุดิบตามสูตร และใช้คำนวณต้นทุน · เครื่องดื่มนับสต็อกที่ตัวเมนู (สต๊อก › ตั้ง / ปรับสต็อกเครื่องดื่ม)</p>
         </div>
         <button
           className="admin-btn secondary"
-          onClick={syncToGAS}
+          onClick={() => syncToGAS()}
           disabled={syncStatus === 'syncing'}
           style={{ fontSize: '0.85rem', padding: '0.6rem 1.2rem', minWidth: 160 }}
         >
           {syncStatus === 'syncing'
-            ? <><RefreshCw size={14} style={{ animation: 'spin 1s linear infinite' }} /> กำลัง Sync...</>
+            ? <><RefreshCw size={14} style={{ animation: 'spin 1s linear infinite' }} /> กำลังบันทึก...</>
             : syncStatus === 'ok'
-              ? <><Upload size={14} /> Sync แล้ว ✓</>
+              ? <><Upload size={14} /> บันทึกแล้ว ✓</>
               : syncStatus === 'error'
-                ? <><X size={14} /> Sync ไม่ได้</>
-                : <><Upload size={14} /> Sync ไปยัง GAS</>
+                ? <><X size={14} /> บันทึกไม่ได้</>
+                : syncStatus === 'offline'
+                  ? <><Upload size={14} /> บันทึกทั้งหมด (ออฟไลน์)</>
+                  : <><Upload size={14} /> บันทึกทั้งหมด</>
           }
         </button>
       </div>
@@ -251,12 +286,12 @@ const ManageBOM = () => {
       {/* ─── Tabs ────────────────────────────────────────────────────────── */}
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
         {TAB_BTN('bom',
-          <><FlaskConical size={15} /> BOM เมนู</>,
-          `${bomMenuCount}/${menuItems.length}`
+          <><FlaskConical size={15} /> สูตรเมนูอาหาร</>,
+          `${bomMenuCount}/${foodMenu.length}`
         )}
         {TAB_BTN('ingredients',
           <><Package size={15} /> วัตถุดิบ</>,
-          ingredients.length
+          rawIngredients.length
         )}
       </div>
 
@@ -389,7 +424,7 @@ const ManageBOM = () => {
                                   style={{ width: '100%', fontSize: '0.84rem' }}
                                 >
                                   <option value="">— เลือกวัตถุดิบ —</option>
-                                  {ingredients.map(ing => (
+                                  {rawIngredients.map(ing => (
                                     <option key={ing.id} value={ing.id}>{ing.name} ({ing.unit})</option>
                                   ))}
                                 </select>
@@ -478,8 +513,8 @@ const ManageBOM = () => {
               </div>
 
               <div style={{ background: 'rgba(200, 16, 46, 0.08)', border: '1px solid rgba(200, 16, 46, 0.2)', padding: '0.8rem 1rem', borderRadius: 10, color: '#8e0b20', fontSize: '0.8rem', lineHeight: 1.6 }}>
-                💡 <strong>วิธีใช้:</strong> บันทึก BOM ทุกเมนูที่ต้องการ แล้วกด <strong>"Sync ไปยัง GAS"</strong> เพื่อส่งข้อมูลไปชีท BOM
-                — ระบบจะตัดสต็อกอัตโนมัติเมื่อมีออเดอร์ผ่าน GAS action <code>deductStock</code>
+                💡 <strong>วิธีใช้:</strong> ใส่วัตถุดิบและปริมาณต่อ 1 จาน แล้วกด <strong>บันทึก BOM</strong> (บันทึกขึ้นเซิร์ฟเวอร์ทันที)
+                — ปิดบิลแล้วระบบตัดสต็อกวัตถุดิบตามสูตรเอง · ยอดวัตถุดิบดู/นับได้ที่ สต๊อก › นับสต๊อกและขอเบิก / รับสินค้า / WASTE
               </div>
             </div>
           ) : (

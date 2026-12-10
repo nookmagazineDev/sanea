@@ -1,21 +1,36 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, Save, X, Printer, FlaskConical, ChevronRight, SlidersHorizontal } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, X, Printer, FlaskConical, ChevronRight, SlidersHorizontal, Upload } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
-import { emptyPopupFields, extractPopupConfig, flattenPopupConfig, hasOwnPopupSteps } from '../../utils/popupConfig';
+import { emptyPopupFields, extractPopupConfig, flattenPopupConfig, hasOwnPopupSteps, getPriceOptions } from '../../utils/popupConfig';
 import { API_URL, nextItemId } from '../../utils/api';
+import { useMenuStock, MENU_UNITS, DEFAULT_MIN_STOCK, fmtQty, notifyMenuStockChanged, postJson, priceHintFromName } from '../../utils/menuStock';
+import { isMenuStockItem } from '../../utils/stockMode';
+import { StockBadge, StockCell, KpiCards, InlineNumber, StockAdjustModal } from './MenuStockBits';
+import MenuImportModal from './MenuImportModal';
+import TimePricingEditor from './TimePricingEditor';
+import { DEFAULT_TIME_PRICING, normalizeTimePricing, isTimedMenu, startPrice, perBlockLabel } from '../../utils/timePricing';
 
 // ปุ่มเลื่อนลำดับเมนูขึ้น/ลง
 const ARROW_BTN = { padding: '0.15rem 0.4rem', lineHeight: 1, borderRadius: 6, border: '1px solid #e4e4e4', background: '#fff', cursor: 'pointer', fontSize: '0.72rem' };
 
-const ManageMenu = () => {
+// branchId = สาขาที่ดูสต็อก (หน้าขายเปิดสาขาไหนอยู่) · เมนูเป็นเมนูกลางของทุกสาขา
+const ManageMenu = ({ branchId = '', branches = [], userName = '' }) => {
   const { lang } = useOutletContext();
+  // ── สต็อกของเมนู (เมนู = วัตถุดิบในตัว) ──
+  const { items: stock, refresh: refreshStock } = useMenuStock(branchId, { pollMs: 60000 });
+  const [stockFilter, setStockFilter] = useState('');   // '' | low | out | unset | unpriced
+  const [showOldInactive, setShowOldInactive] = useState(false);
+  const [adjustItem, setAdjustItem] = useState(null);
+  const [showImport, setShowImport] = useState(false);
+  const [editingStock, setEditingStock] = useState(null); // { track, unit, minStock, orig }
+  const stockBranchName = (branches.find(b => String(b.id) === String(branchId)) || {}).name || branchId;
   const [menuItems, setMenuItems] = useState([]);
   const [categories, setCategories] = useState([]);
   // สาขาทั้งหมด — ใช้ตั้งว่าเมนูขายเฉพาะสาขาไหน (มีสาขาเดียวไม่ต้องแสดงตัวเลือก)
   const [branchList, setBranchList] = useState([]);
 
   // ตารางเมนูเคยโชว์รหัสหมวดดิบ ๆ ซึ่งอ่านรู้เรื่องตอนรหัสเป็นคำอย่าง 'food'
-  // พอรหัสเป็น SN##### ต้องแปลงเป็นชื่อหมวดก่อนแสดง
+  // พอรหัสเป็น HL##### ต้องแปลงเป็นชื่อหมวดก่อนแสดง
   const catLabel = (slug) => categories.find(c => c.slug === slug)?.name || slug || '—';
   const [printers, setPrinters] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -141,6 +156,9 @@ const ManageMenu = () => {
       ? flat.prices
       : [{ name: '', price: flat.price ?? '' }];
     setEditingItem({ ...emptyPopupFields(), ...flat, prices });
+    const info = stock[String(item.id)];
+    const st = { track: !!info, unit: (info && info.unit) || 'ชิ้น', minStock: info ? info.min : DEFAULT_MIN_STOCK };
+    setEditingStock({ ...st, orig: st });
     setEditingBom(bomConfig[String(item.id)] || []);
     setShowBom(false);
     setShowPopups(false);
@@ -148,7 +166,7 @@ const ManageMenu = () => {
   };
 
   const handleAddNew = async () => {
-    // รหัสเดินต่อจากของเดิมเสมอ (SN00001, SN00002, …) ไม่ใช่ timestamp เหมือนเมื่อก่อน
+    // รหัสเดินต่อจากของเดิมเสมอ (GP00001, GP00002, …) ไม่ใช่ timestamp เหมือนเมื่อก่อน
     const id = await nextItemId([...menuItems.map(m => m.id), ...categories.map(c => c.slug)]);
     setEditingItem({
       id,
@@ -171,6 +189,8 @@ const ManageMenu = () => {
       ],
       ...emptyPopupFields()
     });
+    // เมนูใหม่นับสต็อกเป็นค่าตั้งต้น (ร้านขายของสำเร็จ) — ปิดได้ในหน้าต่างนี้
+    setEditingStock({ track: true, unit: 'ชิ้น', minStock: DEFAULT_MIN_STOCK, orig: { track: false } });
     setEditingBom([]);
     setShowBom(false);
     setShowPopups(false);
@@ -229,7 +249,17 @@ const ManageMenu = () => {
       ? [...new Set(editingItem.categories.filter(s => s && s !== editingItem.category))]
       : [];
     // bundle the flat popup fields into a single popupConfig object for storage
-    const itemToSave = { ...editingItem, categories: extraCategories, prices: cleanPrices, price: basePrice, popupConfig: extractPopupConfig(editingItem) };
+    let itemToSave = { ...editingItem, categories: extraCategories, prices: cleanPrices, price: basePrice, popupConfig: extractPopupConfig(editingItem) };
+    // เมนูคิดตามเวลา: ราคาบนการ์ด = ราคาเริ่มต้น (15 นาทีแรก/ขั้นต่ำ) · ไม่มีตัวเลือกราคา
+    if (editingItem.timePricing) {
+      const tp = normalizeTimePricing(editingItem.timePricing);
+      if (!tp) { alert(lang === 'th' ? 'ใส่ราคาคิดตามเวลาอย่างน้อย 1 ช่วง' : 'Enter at least one time price'); return; }
+      const sp = startPrice(tp);
+      itemToSave = { ...itemToSave, timePricing: tp, prices: [{ name: '', price: sp }], price: sp };
+    } else {
+      itemToSave.timePricing = null;
+    }
+    delete itemToSave._timePricingDraft;
     let updated;
     if (menuItems.find(i => i.id === itemToSave.id)) {
       updated = menuItems.map(i => i.id === itemToSave.id ? itemToSave : i);
@@ -249,6 +279,20 @@ const ManageMenu = () => {
       });
       setMenuItems(updated);
       setIsModalOpen(false);
+
+      // ตั้งค่าสต็อกของเมนู (เปิด/ปิดนับสต็อก หน่วย ขั้นต่ำ) — เฉพาะเมื่อมีการเปลี่ยน
+      if (editingStock && isMenuStockItem(itemToSave, categories)) {
+        const o = editingStock.orig || {};
+        const changed = editingStock.track !== !!o.track || (editingStock.track && (editingStock.unit !== o.unit || Number(editingStock.minStock) !== Number(o.minStock)));
+        if (changed) {
+          try {
+            await postJson('saveMenuStockSettings', { items: [{ menuId: itemToSave.id, track: editingStock.track, unit: editingStock.unit, minStock: editingStock.minStock }] });
+            refreshStock(); notifyMenuStockChanged();
+          } catch (err) {
+            alert((lang === 'th' ? 'บันทึกเมนูแล้ว แต่ตั้งค่าสต็อกไม่สำเร็จ: ' : 'Menu saved, but stock settings failed: ') + (err.message || err));
+          }
+        }
+      }
 
       // Save BOM to localStorage
       const newBomConfig = { ...bomConfig, [String(editingItem.id)]: editingBom };
@@ -340,7 +384,7 @@ const ManageMenu = () => {
         setEditingItem(prev => ({ ...prev, image: data.url }));
       } else {
         throw new Error(data && /Unknown action/i.test(data.error || '')
-          ? 'API ยังเป็นรุ่นเก่า — รัน update-api.bat ก่อน'
+          ? 'API ยังเป็นรุ่นเก่า — รัน update-all.bat ก่อน'
           : (data && data.error) || 'อัปโหลดรูปไม่สำเร็จ');
       }
     } catch (err) {
@@ -352,17 +396,6 @@ const ManageMenu = () => {
     setUploading(false);
   };
 
-  const filteredMenu = menuItems.filter(item => {
-    const searchLow = searchTerm.toLowerCase();
-    const nameLow = (item.name || '').toLowerCase();
-    const nameEnLow = (item.nameEn || '').toLowerCase();
-    return nameLow.includes(searchLow) || nameEnLow.includes(searchLow);
-  });
-
-
-  // ── แสดงตามหมวด + จัดลำดับการแสดง ──
-  // ลำดับใน menuItems = ลำดับที่หน้าขาย/หน้าลูกค้าแสดง (เซิร์ฟเวอร์ส่งมาเรียงตาม sortOrder แล้ว)
-  // เมนูอยู่ในส่วนของหมวดหลัก (category) เท่านั้น หมวดเสริมใช้แสดงหน้าขายอย่างเดียว
   const priceOf = (item) => {
     const base = Number(item.price);
     if (Number.isFinite(base) && base > 0) return base;
@@ -370,17 +403,102 @@ const ManageMenu = () => {
     return opts.length ? Math.min(...opts) : 0;
   };
 
+  // เมนูเก่าที่ปิดใช้งานและไม่นับสต็อก (เช่น เมนูที่ถูกแทนตอนนำเข้าจากชีท) ซ่อนไว้ก่อน — ติ๊กดูได้
+  const isOldInactive = (m) => m.isActive === false && !stock[String(m.id)];
+  const oldInactiveCount = menuItems.filter(isOldInactive).length;
+  const inView = (m) => showOldInactive || !isOldInactive(m);
+  const stockOf = (m) => stock[String(m.id)];
+  const isUnpricedMenu = (m) => priceOf(m) === 0 && !!stockOf(m);
+  const matchStock = (m) => {
+    const st = stockOf(m);
+    if (stockFilter === 'unpriced') return isUnpricedMenu(m);
+    if (!st) return false;
+    if (stockFilter === 'low') return m.isActive !== false && st.status === 'LOW';
+    if (stockFilter === 'out') return m.isActive !== false && st.status === 'OUT';
+    if (stockFilter === 'unset') return m.isActive !== false && st.status === 'UNSET';
+    return true;
+  };
+  const stockCounts = {
+    active: menuItems.filter(m => m.isActive !== false).length,
+    low: menuItems.filter(m => m.isActive !== false && stockOf(m) && stockOf(m).status === 'LOW').length,
+    out: menuItems.filter(m => m.isActive !== false && stockOf(m) && stockOf(m).status === 'OUT').length,
+    unset: menuItems.filter(m => m.isActive !== false && stockOf(m) && stockOf(m).status === 'UNSET').length,
+    unpriced: menuItems.filter(isUnpricedMenu).length
+  };
+  const flatMode = !!searchTerm.trim() || !!stockFilter;
+
+  const filteredMenu = menuItems.filter(item => {
+    if (stockFilter && !matchStock(item)) return false;
+    if (!stockFilter && !inView(item)) return false;
+    const searchLow = searchTerm.toLowerCase();
+    const nameLow = (item.name || '').toLowerCase();
+    const nameEnLow = (item.nameEn || '').toLowerCase();
+    return nameLow.includes(searchLow) || nameEnLow.includes(searchLow);
+  });
+
+  // เก็บเมนูที่แก้แล้วลงแคชของหน้าขาย (หน้าขายในเครื่องเดียวกันเห็นทันที)
+  const persistMenu = (updated) => {
+    setMenuItems(updated);
+    try {
+      const parsed = JSON.parse(localStorage.getItem('gas_all_data') || 'null');
+      if (parsed) {
+        parsed.menu = updated;
+        localStorage.setItem('gas_all_data', JSON.stringify(parsed));
+        window.dispatchEvent(new Event('appDataChanged'));
+      }
+    } catch { /* แคชเสีย — โหลดใหม่ตอนเปิดหน้าขาย */ }
+  };
+
+  // ราคาแก้ในตารางได้เฉพาะเมนูราคาเดียว (หรือทุกประเภทราคาเท่ากัน) · หลายราคาต่างกัน → แก้ในหน้าต่างแก้ไข
+  const simplePrice = (m) => {
+    const ps = Array.isArray(m.prices) ? m.prices.filter(p => p && p.price !== '' && p.price != null) : [];
+    return ps.length <= 1 || ps.every(p => Number(p.price) === Number(ps[0].price));
+  };
+  const savePrice = async (item, value) => {
+    const v = value === null ? 0 : value;
+    const ps = Array.isArray(item.prices) && item.prices.length > 0
+      ? item.prices.map(p => ({ ...p, price: v }))
+      : [{ name: 'ปกติ', price: v }, { name: 'Takehome', price: v }];
+    // เมนูจากชีทที่ยังไม่มีราคา (ปิดขายไว้) → ใส่ราคาแล้วเปิดขายให้เลย
+    const reopen = v > 0 && item.isActive === false && priceOf(item) === 0 && !!stockOf(item);
+    const next = { ...item, price: v, prices: v > 0 ? ps : [], isActive: reopen ? true : item.isActive, popupConfig: extractPopupConfig(flattenPopupConfig(item)) };
+    await postJson('upsertMenu', { item: next });
+    persistMenu(menuItems.map(m => (m.id === item.id ? next : m)));
+  };
+  const saveMin = async (item, value) => {
+    const info = stockOf(item);
+    await postJson('saveMenuStockSettings', { items: [{ menuId: item.id, track: true, unit: (info && info.unit) || 'ชิ้น', minStock: value === null ? 0 : value }] });
+    await refreshStock();
+    notifyMenuStockChanged();
+  };
+  const setAllMin = async () => {
+    const tracked = menuItems.filter(m => stockOf(m));
+    if (!tracked.length) { alert(lang === 'th' ? 'ยังไม่มีเมนูที่นับสต็อก' : 'No tracked menus'); return; }
+    const raw = window.prompt(lang === 'th' ? `ตั้งค่าแจ้งเตือนขั้นต่ำให้เมนูที่นับสต็อกทั้งหมด ${tracked.length} รายการ เป็น:` : `Set min stock for all ${tracked.length} tracked menus to:`, String(DEFAULT_MIN_STOCK));
+    if (raw === null) return;
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v < 0) { alert(lang === 'th' ? 'ตัวเลขไม่ถูกต้อง' : 'Invalid number'); return; }
+    try {
+      await postJson('saveMenuStockSettings', { items: tracked.map(m => ({ menuId: m.id, track: true, unit: stockOf(m).unit || 'ชิ้น', minStock: v })) });
+      await refreshStock(); notifyMenuStockChanged();
+    } catch (e) { alert(e.message || e); }
+  };
+
+
+  // ── แสดงตามหมวด + จัดลำดับการแสดง ──
+  // ลำดับใน menuItems = ลำดับที่หน้าขาย/หน้าลูกค้าแสดง (เซิร์ฟเวอร์ส่งมาเรียงตาม sortOrder แล้ว)
+  // เมนูอยู่ในส่วนของหมวดหลัก (category) เท่านั้น หมวดเสริมใช้แสดงหน้าขายอย่างเดียว
   const menuGroups = (() => {
     const known = new Set(categories.map(c => c.slug));
-    const groups = categories.map(c => ({ slug: c.slug, name: c.name || c.slug, icon: c.icon, items: menuItems.filter(m => m.category === c.slug) }));
-    const others = menuItems.filter(m => !known.has(m.category));
+    const groups = categories.map(c => ({ slug: c.slug, name: c.name || c.slug, icon: c.icon, items: menuItems.filter(m => m.category === c.slug && inView(m)) }));
+    const others = menuItems.filter(m => !known.has(m.category) && inView(m));
     if (others.length) groups.push({ slug: '__none__', name: lang === 'th' ? 'ไม่มีหมวด' : 'Uncategorized', items: others });
     return groups.filter(g => g.items.length > 0 && (!categoryFilter || g.slug === categoryFilter));
   })();
 
   // เอาเมนูของหมวดนั้นไปวางกลับตำแหน่งเดิมใน menuItems ตามลำดับใหม่
   const reorderGroup = (slug, reordered) => {
-    const inGroup = (m) => (slug === '__none__' ? !categories.some(c => c.slug === m.category) : m.category === slug);
+    const inGroup = (m) => inView(m) && (slug === '__none__' ? !categories.some(c => c.slug === m.category) : m.category === slug);
     let k = 0;
     setMenuItems(prev => prev.map(m => (inGroup(m) ? reordered[k++] : m)));
     setOrderDirty(true);
@@ -416,7 +534,7 @@ const ManageMenu = () => {
       const json = await res.json().catch(() => null);
       if (!json || json.success !== true) {
         throw new Error(json && /Unknown action/i.test(json.error || '')
-          ? 'API ยังเป็นรุ่นเก่า — รัน update-api.bat ก่อน'
+          ? 'API ยังเป็นรุ่นเก่า — รัน update-all.bat ก่อน'
           : (json && json.error) || 'เซิร์ฟเวอร์ไม่ตอบ success');
       }
       setMenuItems(ordered);
@@ -444,6 +562,8 @@ const ManageMenu = () => {
       <th>{lang === 'th' ? 'ชื่อ (TH/EN)' : 'Name (TH/EN)'}</th>
       <th>{lang === 'th' ? 'หมวดหมู่' : 'Category'}</th>
       <th>{lang === 'th' ? 'ราคา' : 'Price'}</th>
+      <th>{lang === 'th' ? 'คงเหลือ' : 'Stock'}</th>
+      <th title={lang === 'th' ? 'คงเหลือเท่านี้หรือน้อยกว่า = ใกล้หมด (หน้าขายขึ้นเตือน)' : 'At or below = low stock'}>{lang === 'th' ? 'แจ้งเตือน ≤' : 'Alert ≤'}</th>
       <th>{lang === 'th' ? 'เครื่องปริ้น' : 'Printer'}</th>
       <th>{lang === 'th' ? 'สถานะ' : 'Status'}</th>
       <th>{lang === 'th' ? 'จัดการ' : 'Actions'}</th>
@@ -451,8 +571,13 @@ const ManageMenu = () => {
   );
 
   // แถวเมนูหนึ่งแถว — orderCell = ช่องปุ่มเลื่อนลำดับ (โหมดค้นหาไม่มีช่องนี้)
+  const rowBg = (item) => {
+    const st = stockOf(item);
+    if (!st || item.isActive === false) return undefined;
+    return st.status === 'OUT' ? { background: '#fef2f2' } : st.status === 'LOW' ? { background: '#fdf2f4' } : undefined;
+  };
   const renderRow = (item, orderCell = null) => (
-                  <tr key={item.id}>
+                  <tr key={item.id} style={rowBg(item)}>
                     {orderCell}
                     <td>
                       <img
@@ -475,7 +600,7 @@ const ManageMenu = () => {
                     </td>
                     <td>
                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem' }}>
-                         <span style={{ background: 'rgba(200, 16, 46, 0.18)', border: '1px solid rgba(200, 16, 46, 0.35)', padding: '0.3rem 0.6rem', borderRadius: '6px', fontSize: '0.8rem' }}>
+                         <span style={{ background: 'rgba(249,115,22,0.18)', border: '1px solid rgba(249,115,22,0.35)', padding: '0.3rem 0.6rem', borderRadius: '6px', fontSize: '0.8rem' }}>
                            {catLabel(item.category)}
                          </span>
                          {Array.isArray(item.categories) && item.categories.map(slug => (
@@ -485,7 +610,28 @@ const ManageMenu = () => {
                          ))}
                        </div>
                     </td>
-                    <td style={{ color: 'var(--accent)', fontWeight: 'bold' }}>฿{item.price}</td>
+                    <td style={{ color: 'var(--accent)', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                      {isTimedMenu(item) ? (
+                        <span title={lang === 'th' ? 'คิดค่าบริการตามเวลา — แก้ในหน้าต่างแก้ไข' : 'Charged by time — edit in the form'}>⏱ {perBlockLabel(item.timePricing)}</span>
+                      ) : simplePrice(item) ? (
+                        <InlineNumber
+                          value={priceOf(item) > 0 ? priceOf(item) : null}
+                          placeholder={lang === 'th' ? 'ใส่ราคา' : 'Price'}
+                          hint={priceOf(item) === 0 ? priceHintFromName(item.name) : null}
+                          title={lang === 'th' ? 'แก้ราคาแล้วกด Enter — บันทึกทันที' : 'Edit and press Enter'}
+                          onSave={(v) => savePrice(item, v)}
+                        />
+                      ) : (
+                        <span title={lang === 'th' ? 'มีหลายราคา — แก้ในหน้าต่างแก้ไข' : 'Multiple prices — edit in the form'}>฿{item.price}<span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}> +</span></span>
+                      )}
+                    </td>
+                    <td><StockCell info={stockOf(item)} lang={lang} /></td>
+                    <td>
+                      {stockOf(item) ? (
+                        <InlineNumber value={stockOf(item).min} width={58} onSave={(v) => saveMin(item, v)}
+                          title={lang === 'th' ? 'เหลือเท่านี้หรือน้อยกว่า = ใกล้หมด · Enter บันทึก' : 'Low-stock threshold'} />
+                      ) : <span className="ms-muted">—</span>}
+                    </td>
                     <td>
                       {(() => {
                         const p = printers.find(pr => String(pr.id) === String(item.printerId));
@@ -508,6 +654,11 @@ const ManageMenu = () => {
                       }}>
                         {item.isActive !== false ? (lang === 'th' ? 'เปิด' : 'Active') : (lang === 'th' ? 'ซ่อน' : 'Hidden')}
                       </span>
+                      {isUnpricedMenu(item) ? (
+                        <div style={{ marginTop: 4 }}><span className="ms-badge np">{lang === 'th' ? 'ยังไม่ตั้งราคา' : 'No price'}</span></div>
+                      ) : item.isActive !== false && stockOf(item) && (
+                        <div style={{ marginTop: 4 }}><StockBadge status={stockOf(item).status} lang={lang} /></div>
+                      )}
                       {item.memberOnly === true && (
                         <span style={{ marginLeft: 4, padding: '0.25rem 0.5rem', borderRadius: '4px', fontSize: '0.8rem', fontWeight: 700, background: '#fbe0e4', color: '#7a0a1c' }}>
                           👑 {lang === 'th' ? 'สมาชิก' : 'Members'}
@@ -519,7 +670,9 @@ const ManageMenu = () => {
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button type="button" className="ms-btn-sm" style={{ marginRight: '0.4rem' }} onClick={() => setAdjustItem(item)}
+                        title={lang === 'th' ? 'นับใหม่ / รับเข้า / ตัดเสีย' : 'Adjust stock'}>± {lang === 'th' ? 'สต็อก' : 'Stock'}</button>
                       <button className="admin-btn secondary" style={{ marginRight: '0.5rem', padding: '0.4rem' }} onClick={() => handleEdit(item)}>
                         <Edit2 size={16} />
                       </button>
@@ -537,10 +690,38 @@ const ManageMenu = () => {
           <h1>{lang === 'th' ? 'จัดการเมนู' : 'Manage Menu'}</h1>
           <p>{lang === 'th' ? 'เพิ่ม แก้ไข หรือลบรายการอาหารและเครื่องดื่ม' : 'Add, edit, or remove food and drinks.'}</p>
         </div>
-        <button className="admin-btn" onClick={handleAddNew}>
-          <Plus size={20} /> {lang === 'th' ? 'เพิ่มเมนูใหม่' : 'Add New Menu'}
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button className="admin-btn secondary" onClick={() => setShowImport(true)}>
+            <Upload size={18} /> {lang === 'th' ? 'นำเข้าจากชีท' : 'Import sheet'}
+          </button>
+          <button className="admin-btn" onClick={handleAddNew}>
+            <Plus size={20} /> {lang === 'th' ? 'เพิ่มเมนูใหม่' : 'Add New Menu'}
+          </button>
+        </div>
       </div>
+
+      {showImport && (
+        <MenuImportModal
+          menuItems={menuItems}
+          categories={categories}
+          onClose={() => setShowImport(false)}
+          onImported={() => { fetchMenu(); refreshStock(); setStockFilter(''); setShowOldInactive(false); }}
+        />
+      )}
+      {adjustItem && (
+        <StockAdjustModal
+          item={adjustItem}
+          info={stockOf(adjustItem)}
+          branchId={branchId}
+          branchName={branches.length > 1 ? stockBranchName : ''}
+          userName={userName}
+          lang={lang}
+          onClose={() => setAdjustItem(null)}
+          onDone={() => refreshStock()}
+        />
+      )}
+
+      <KpiCards counts={stockCounts} filter={stockFilter} setFilter={setStockFilter} lang={lang} />
 
       <div className="admin-card">
         <div style={{ marginBottom: '1rem', display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -552,7 +733,7 @@ const ManageMenu = () => {
             className="admin-search-input"
             style={{ width: '100%', maxWidth: '320px' }}
           />
-          <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} disabled={!!searchTerm.trim()}
+          <select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} disabled={flatMode}
             style={{ padding: '0.55rem 0.75rem', borderRadius: 8, border: '1px solid rgba(0,0,0,0.15)', fontFamily: 'inherit', background: '#fff' }}>
             <option value="">{lang === 'th' ? 'ทุกหมวด' : 'All categories'}</option>
             {categories.map(c => <option key={c.slug} value={c.slug}>{c.icon ? `${c.icon} ` : ''}{c.name || c.slug}</option>)}
@@ -561,22 +742,31 @@ const ManageMenu = () => {
             style={{ padding: '0.55rem 1rem', opacity: orderDirty ? 1 : 0.5, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
             <Save size={16} /> {savingOrder ? (lang === 'th' ? 'กำลังบันทึก...' : 'Saving...') : (lang === 'th' ? 'บันทึกลำดับการแสดง' : 'Save order')}
           </button>
+          <button type="button" className="ms-btn-sm" onClick={setAllMin}>{lang === 'th' ? 'ตั้งขั้นต่ำทุกรายการ' : 'Set all alerts'}</button>
+          {oldInactiveCount > 0 && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.82rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={showOldInactive} onChange={e => setShowOldInactive(e.target.checked)} style={{ width: 'auto' }} />
+              {lang === 'th' ? `แสดงเมนูเดิมที่ปิดใช้งาน (${oldInactiveCount})` : `Show old inactive menus (${oldInactiveCount})`}
+            </label>
+          )}
           {orderMsg && <span style={{ fontSize: '0.85rem', color: orderMsg.startsWith('✅') ? '#16a34a' : '#dc2626' }}>{orderMsg}</span>}
           {orderDirty && !orderMsg && <span style={{ fontSize: '0.82rem', color: '#8e0b20' }}>{lang === 'th' ? 'มีการเปลี่ยนลำดับ ยังไม่ได้บันทึก' : 'Unsaved order changes'}</span>}
         </div>
-        {searchTerm.trim() && (
+        {flatMode && (
           <p style={{ margin: '-0.5rem 0 0.75rem', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            {lang === 'th' ? 'ล้างช่องค้นหาเพื่อจัดลำดับการแสดง' : 'Clear search to reorder'}
+            {stockFilter
+              ? (lang === 'th' ? `กรองอยู่: ${({ low: 'ใกล้หมด', out: 'หมด', unset: 'ยังไม่ตั้งสต็อก', unpriced: 'ยังไม่ตั้งราคา' })[stockFilter]} (${filteredMenu.length}) · กดการ์ดเดิมอีกครั้งเพื่อดูทั้งหมด` : 'Filtered — click the card again to show all')
+              : (lang === 'th' ? 'ล้างช่องค้นหาเพื่อจัดลำดับการแสดง' : 'Clear search to reorder')}
           </p>
         )}
-        {loading ? <p>{lang === 'th' ? 'กำลังโหลดข้อมูลเมนู...' : 'Loading menu from database...'}</p> : searchTerm.trim() ? (
+        {loading ? <p>{lang === 'th' ? 'กำลังโหลดข้อมูลเมนู...' : 'Loading menu from database...'}</p> : flatMode ? (
           <div className="admin-table-container">
             <table className="admin-table">
               <thead>{tableHead(false)}</thead>
               <tbody>
                 {filteredMenu.length > 0 ? filteredMenu.map(item => renderRow(item)) : (
                   <tr>
-                    <td colSpan="7" style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)' }}>
+                    <td colSpan="9" style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)' }}>
                       {lang === 'th' ? 'ไม่พบเมนูที่ค้นหา' : 'No menu found'}
                     </td>
                   </tr>
@@ -661,7 +851,33 @@ const ManageMenu = () => {
                 <textarea rows="2" value={editingItem.descriptionEn} onChange={e => setEditingItem({...editingItem, descriptionEn: e.target.value})} />
               </div>
 
-              {/* ── ราคา (ตั้งชื่อประเภทได้ สูงสุด 5) ── */}
+              {/* ── ประเภทเมนู: ขายเป็นชิ้น / คิดค่าบริการตามเวลา ── */}
+              <div className="admin-form-group">
+                <label>{lang === 'th' ? 'ประเภทเมนู' : 'Menu type'}</label>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {[
+                    { timed: false, th: '🛒 สินค้า / อาหาร', en: '🛒 Item / Food' },
+                    { timed: true, th: '⏱ คิดค่าบริการตามเวลา', en: '⏱ Charged by time' }
+                  ].map(o => {
+                    const on = !!editingItem.timePricing === o.timed;
+                    return (
+                      <button key={String(o.timed)} type="button" className={`admin-btn ${on ? '' : 'secondary'}`}
+                        onClick={() => setEditingItem(prev => ({ ...prev, timePricing: o.timed ? (prev.timePricing || prev._timePricingDraft || DEFAULT_TIME_PRICING) : null, _timePricingDraft: o.timed ? prev._timePricingDraft : (prev.timePricing || prev._timePricingDraft) }))}
+                        style={{ flex: '1 1 180px', padding: '0.55rem 0.75rem', fontSize: '0.9rem' }}>
+                        {lang === 'th' ? o.th : o.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {editingItem.timePricing ? (
+              <div className="admin-form-group">
+                <label>{lang === 'th' ? 'ราคาคิดตามเวลา (ทุก 15 นาที)' : 'Time pricing (every 15 min)'}</label>
+                <TimePricingEditor lang={lang} value={editingItem.timePricing} onChange={tp => setEditingItem(prev => ({ ...prev, timePricing: tp }))} />
+              </div>
+              ) : (
+              /* ── ราคา (ตั้งชื่อประเภทได้ สูงสุด 5) ── */
               <div className="admin-form-group">
                 <label>{lang === 'th' ? 'ราคา (ตั้งชื่อประเภทได้ สูงสุด 5 ราคา)' : 'Prices (named, up to 5)'}</label>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
@@ -734,6 +950,7 @@ const ManageMenu = () => {
                   )}
                 </div>
               </div>
+              )}
 
               <div className="admin-form-group">
                 <label>{lang === 'th' ? 'หมวดหมู่หลัก' : 'Primary Category'}</label>
@@ -785,7 +1002,7 @@ const ManageMenu = () => {
                                 style={{
                                   display: 'inline-flex', alignItems: 'center', gap: '0.45rem',
                                   padding: '0.35rem 0.5rem 0.35rem 0.7rem', borderRadius: '999px',
-                                  background: 'rgba(200, 16, 46, 0.18)', border: '1.5px solid var(--accent)',
+                                  background: 'rgba(200,16,46,0.18)', border: '1.5px solid var(--accent)',
                                   fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-main)'
                                 }}
                               >
@@ -838,6 +1055,67 @@ const ManageMenu = () => {
                 </div>
               </div>
 
+              {/* สต็อก: เมนูนี้เป็นวัตถุดิบในตัว — ขาย 1 ตัดสต็อก 1 (ไม่ต้องตั้งสูตร BOM) */}
+              {editingStock && !editingItem.timePricing && !isMenuStockItem(editingItem, categories) && (
+                <div className="ms-box">
+                  <h4>📦 {lang === 'th' ? 'สต็อก' : 'Stock'}</h4>
+                  <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                    {lang === 'th'
+                      ? 'เมนูอาหาร — ปิดบิลแล้วตัดวัตถุดิบตามสูตร ตั้งสูตรได้ที่ หลังบ้าน › สต๊อก › สูตรอาหาร (BOM) · ถ้าเป็นเครื่องดื่มที่ต้องนับขวด/กระป๋อง ให้ย้ายไปหมวดที่ตั้ง "นับที่ตัวเมนู" (หลังบ้าน › หมวดหมู่)'
+                      : 'Food item — ingredients are deducted by its recipe (Inventory › Recipes (BOM)). For counted drinks, use a category set to "count the item itself".'}
+                  </div>
+                </div>
+              )}
+              {editingStock && !editingItem.timePricing && isMenuStockItem(editingItem, categories) && (
+                <div className="ms-box">
+                  <h4>
+                    📦 {lang === 'th' ? 'สต็อก' : 'Stock'}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 500, fontSize: '0.85rem', margin: '0 0 0 auto', cursor: 'pointer' }}>
+                      <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={editingStock.track}
+                        onChange={e => setEditingStock({ ...editingStock, track: e.target.checked })} />
+                      {lang === 'th' ? 'นับสต็อกเมนูนี้' : 'Track stock'}
+                    </label>
+                  </h4>
+                  {editingStock.track ? (
+                    <>
+                      <div className="ms-grid3">
+                        <div className="admin-form-group" style={{ margin: 0 }}>
+                          <label>{lang === 'th' ? 'หน่วยนับ' : 'Unit'}</label>
+                          <select value={editingStock.unit} onChange={e => setEditingStock({ ...editingStock, unit: e.target.value })}>
+                            {[...new Set([editingStock.unit, ...MENU_UNITS])].map(u => <option key={u} value={u}>{u}</option>)}
+                          </select>
+                        </div>
+                        <div className="admin-form-group" style={{ margin: 0 }}>
+                          <label>{lang === 'th' ? 'คงเหลือตอนนี้' : 'In stock'}{branches.length > 1 && stockBranchName ? ` (${stockBranchName})` : ''}</label>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.45rem 0' }}>
+                            {stock[String(editingItem.id)] && stock[String(editingItem.id)].status !== 'UNSET'
+                              ? <b style={{ fontSize: '1.15rem' }}>{fmtQty(stock[String(editingItem.id)].current)} <span style={{ fontWeight: 400, fontSize: '0.85rem' }}>{stock[String(editingItem.id)].unit}</span></b>
+                              : <span className="ms-muted">{lang === 'th' ? 'ยังไม่ตั้ง' : 'Not set'}</span>}
+                            {stock[String(editingItem.id)] && (
+                              <button type="button" className="ms-btn-sm" onClick={() => setAdjustItem(editingItem)}>± {lang === 'th' ? 'ปรับ' : 'Adjust'}</button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="admin-form-group" style={{ margin: 0 }}>
+                          <label>🔔 {lang === 'th' ? 'แจ้งเตือนเมื่อเหลือ ≤' : 'Alert when ≤'}</label>
+                          <input type="number" min="0" step="any" value={editingStock.minStock}
+                            onChange={e => setEditingStock({ ...editingStock, minStock: e.target.value })} />
+                        </div>
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
+                        {lang === 'th'
+                          ? `ขาย 1 ${editingStock.unit} = ตัดสต็อก 1 ${editingStock.unit} ตอนปิดบิล · เหลือ ≤ ขั้นต่ำ หน้าขายขึ้น "ใกล้หมด" · เหลือ 0 ปิดขายอัตโนมัติ · ยังไม่ตั้งสต็อก = ขายได้ ไม่ตัด`
+                          : 'Selling 1 deducts 1 at checkout · at or below the alert = low · 0 = sold out automatically'}
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                      {lang === 'th' ? 'ไม่นับสต็อก — ขายได้ไม่จำกัด ไม่มีแจ้งเตือน' : 'Not tracked — unlimited, no alerts'}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="admin-form-group" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <input
                   type="checkbox"
@@ -884,7 +1162,7 @@ const ManageMenu = () => {
                     <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                       <button type="button" onClick={() => setEditingItem({ ...editingItem, branches: [] })}
                         style={{ padding: '0.4rem 0.8rem', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.85rem', fontWeight: allBranches ? 700 : 500,
-                          border: `1.5px solid ${allBranches ? 'var(--accent)' : 'rgba(0,0,0,0.15)'}`, background: allBranches ? 'rgba(200, 16, 46, 0.15)' : '#fff', color: 'var(--text-main)' }}>
+                          border: `1.5px solid ${allBranches ? 'var(--accent)' : 'rgba(0,0,0,0.15)'}`, background: allBranches ? 'rgba(200,16,46,0.15)' : '#fff', color: 'var(--text-main)' }}>
                         {lang === 'th' ? 'ทุกสาขา' : 'All branches'}
                       </button>
                       {branchList.map(b => {
@@ -892,7 +1170,7 @@ const ManageMenu = () => {
                         return (
                           <button type="button" key={b.id} onClick={() => toggle(String(b.id))}
                             style={{ padding: '0.4rem 0.8rem', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.85rem', fontWeight: on ? 700 : 500,
-                              border: `1.5px solid ${on ? '#141414' : 'rgba(0,0,0,0.15)'}`, background: on ? 'rgba(20, 20, 20, 0.1)' : '#fff', color: 'var(--text-main)' }}>
+                              border: `1.5px solid ${on ? '#141414' : 'rgba(0,0,0,0.15)'}`, background: on ? 'rgba(37,99,235,0.1)' : '#fff', color: 'var(--text-main)' }}>
                             {on ? '✓ ' : ''}{b.name || b.id}
                           </button>
                         );
@@ -900,7 +1178,7 @@ const ManageMenu = () => {
                     </div>
                     <div style={{ marginTop: '0.4rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                       {lang === 'th'
-                        ? (allBranches ? 'ขายทุกสาขา (รวมสาขาที่เพิ่มใหม่ในอนาคต)' : 'สาขาที่ไม่ได้เลือกจะไม่เห็นเมนูนี้เลย ทั้งหน้าขายและหน้าลูกค้า — ต้องรัน update-api.bat ก่อนถึงจะมีผล')
+                        ? (allBranches ? 'ขายทุกสาขา (รวมสาขาที่เพิ่มใหม่ในอนาคต)' : 'สาขาที่ไม่ได้เลือกจะไม่เห็นเมนูนี้เลย ทั้งหน้าขายและหน้าลูกค้า — ต้องรัน update-all.bat ก่อนถึงจะมีผล')
                         : (allBranches ? 'Sold at every branch' : 'Unselected branches will not see this item at all.')}
                     </div>
                   </div>
@@ -1144,6 +1422,53 @@ const ManageMenu = () => {
                                   </div>
                                 </div>
                               )}
+                              {/* เมนูเพิ่มเงิน (คิดราคาจริง) — เช่น น้ำแข็งแก้ว ในขั้นเลือกเครื่องดื่มของเซต
+                                  ลูกค้ากด + เพิ่มได้หลายที่ ไม่นับในจำนวนที่เลือก คิดเงินตามราคาเมนูจริง */}
+                              {(() => {
+                                const extrasProp = `popup${num}Extras`;
+                                const chosen = (Array.isArray(editingItem[extrasProp]) ? editingItem[extrasProp] : []).map(String);
+                                const priceOf = (m) => { const o = getPriceOptions(m)[0]; return o ? o.price : 0; };
+                                const options = menuItems.filter(m => m.isActive !== false && String(m.id) !== String(editingItem.id) && !chosen.includes(String(m.id)));
+                                const setExtras = (list) => setEditingItem(prev => ({ ...prev, [extrasProp]: list }));
+                                return (
+                                  <div data-testid={`popup${num}-extras`} style={{ marginTop: '0.75rem', border: '1.5px solid #0ea5e9', background: 'rgba(14,165,233,0.07)', borderRadius: '8px', padding: '0.6rem 0.75rem' }}>
+                                    <div style={{ fontSize: '0.85rem', fontWeight: 700 }}>
+                                      {lang === 'th' ? '➕ เมนูเพิ่มเงิน (คิดราคาจริง) ในขั้นนี้' : '➕ Paid add-ons in this step (real price)'}
+                                    </div>
+                                    {chosen.length > 0 && (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginTop: '0.45rem' }}>
+                                        {chosen.map(id => {
+                                          const m = menuItems.find(x => String(x.id) === id);
+                                          return (
+                                            <span key={id} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', background: 'rgba(14,165,233,0.16)', color: '#141414', borderRadius: 999, padding: '0.2rem 0.3rem 0.2rem 0.65rem', fontSize: '0.8rem', fontWeight: 700 }}>
+                                              {m ? `${m.name} · ฿${priceOf(m)}` : `${id} (ไม่พบเมนู)`}
+                                              <button type="button" aria-label={lang === 'th' ? 'เอาออก' : 'Remove'} onClick={() => setExtras(chosen.filter(x => x !== id))}
+                                                style={{ border: 'none', background: 'transparent', color: '#141414', cursor: 'pointer', fontWeight: 800, padding: '0 0.25rem', margin: 0 }}>✕</button>
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                    <select value="" onChange={e => { if (e.target.value) setExtras([...chosen, e.target.value]); }}
+                                      style={{ marginTop: '0.45rem', padding: '0.4rem', width: '100%', borderRadius: '4px', background: 'var(--bg-card)', color: 'var(--text-main)', border: '1px solid var(--border-color)' }}>
+                                      <option value="">{lang === 'th' ? '+ เลือกเมนูที่จะให้กดเพิ่ม' : '+ Pick a menu item'}</option>
+                                      {categories.map(c => {
+                                        const list = options.filter(m => m.category === c.slug);
+                                        return list.length ? (
+                                          <optgroup key={c.slug} label={c.name}>
+                                            {list.map(m => <option key={m.id} value={String(m.id)}>{m.name} · ฿{priceOf(m)}</option>)}
+                                          </optgroup>
+                                        ) : null;
+                                      })}
+                                    </select>
+                                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.35rem' }}>
+                                      {lang === 'th'
+                                        ? 'ลูกค้ากด + เพิ่มได้หลายที่ · ไม่นับในจำนวนที่เลือกของขั้นนี้ · คิดเงินตามราคาเมนูจริง แม้ขั้นนี้ตั้งเป็นฟรี · ขึ้นเป็นรายการของตัวเองในบิล และใบออกเครื่องพิมพ์ตามหมวดของเมนูนั้น'
+                                        : 'Customers tap + to add · not counted in this step’s picks · charged at the menu’s own price · own bill line, routed to that item’s printer'}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>

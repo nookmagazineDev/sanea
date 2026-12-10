@@ -64,7 +64,7 @@ export default function TaxInvoiceModal({ order, invoice, onClose, onChanged, ca
     const json = await res.json().catch(() => null);
     if (!json) throw new Error('เซิร์ฟเวอร์ไม่ตอบ');
     if (json.success !== true) {
-      throw new Error(/Unknown action/i.test(json.error || '') ? 'API ยังเป็นรุ่นเก่า — รัน update-api.bat ที่เครื่อง SQL ก่อน' : (json.error || 'ไม่สำเร็จ'));
+      throw new Error(/Unknown action/i.test(json.error || '') ? 'API ยังเป็นรุ่นเก่า — รัน update-all.bat ที่เครื่อง SQL ก่อน' : (json.error || 'ไม่สำเร็จ'));
     }
     return json;
   };

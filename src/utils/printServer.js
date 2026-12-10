@@ -186,7 +186,7 @@ PRINT_STEP_LABEL.format = 'จัดหน้าใบพิมพ์';
 
 // ทุกงานพิมพ์ประกาศสถานะผ่าน event นี้ — กล่องสถานะการพิมพ์ (PrintStatusToast) ฟังอยู่
 export const PRINT_JOB_EVENT = 'print_job_status';
-const PRINT_TYPE_LABEL = { receipt: 'ใบเสร็จ', kitchen: 'ใบครัว', prebill: 'ใบแจ้งยอด', taxinvoice: 'ใบกำกับภาษี', closeday: 'รายงานปิดยอด' };
+const PRINT_TYPE_LABEL = { receipt: 'ใบเสร็จ', timer: 'บิลเปิดเวลา', queue: 'บัตรคิว', kitchen: 'ใบครัว', prebill: 'ใบแจ้งยอด', taxinvoice: 'ใบกำกับภาษี', closeday: 'รายงานปิดยอด', voidbill: 'ใบยกเลิกบิล' };
 let printJobSeq = 0;
 const announce = (detail) => {
   try { window.dispatchEvent(new CustomEvent(PRINT_JOB_EVENT, { detail })); } catch (e) { /* ไม่มี window (เทส) */ }
@@ -353,10 +353,23 @@ const sendViaQueue = async ({ ip, printerType, orderData, label }, onQueued) => 
 //   confirmed = เครื่องพิมพ์ยืนยันว่าพิมพ์เสร็จจริง · stage = ขั้นที่ติด (ดู PRINT_STEPS / PRINT_QUEUE_STEPS)
 //   via = 'queue' เมื่อส่งผ่านคิว (เครื่องนี้ติดต่อ Print Server ตรง ๆ ไม่ได้ เช่นมือถือ/แท็บเล็ต)
 // options.silent = ไม่ขึ้นกล่องสถานะมุมจอ (หน้าที่แสดงผลเองอยู่แล้ว เช่น ปุ่มทดสอบพิมพ์)
+// ขนาดตัวอักษรของเครื่องพิมพ์ตาม IP (หลังบ้าน > ปริ้นเตอร์) — ใบเสร็จ/ใบแจ้งยอดที่ไม่ได้ส่งมาเอง ใช้ของเครื่องนั้น
+const printStyleForIp = (ip) => {
+  try {
+    const list = JSON.parse(localStorage.getItem('printers_config') || '[]');
+    const p = Array.isArray(list) ? list.find(x => x && x.ip && String(x.ip).trim() === String(ip || '').trim() && x.printStyle) : null;
+    return p ? p.printStyle : null;
+  } catch { return null; }
+};
+
 export const sendPrintJob = async ({ ip, printerType = 'receipt', orderData: rawOrderData, silent = false }, timeoutMs = 25000) => {
-  const orderData = receiptHeader && rawOrderData && !rawOrderData.header
+  let orderData = receiptHeader && rawOrderData && !rawOrderData.header
     ? { ...rawOrderData, header: receiptHeader }
     : rawOrderData;
+  if (orderData && typeof orderData === 'object' && orderData.printStyle === undefined) {
+    const st = printStyleForIp(ip);
+    if (st) orderData = { ...orderData, printStyle: st };
+  }
   const job = {
     id: ++printJobSeq,
     ip,
@@ -380,6 +393,14 @@ export const sendPrintJob = async ({ ip, printerType = 'receipt', orderData: raw
 
   announce({ ...job, ...result, phase: result.success ? (result.confirmed ? 'done' : 'sent') : 'error' });
   return result;
+};
+
+// มี Print Server ดึงใบครัว (ออเดอร์ QR) ของสาขานี้อยู่ไหม — { active, pollers: [{ agent, secondsAgo, allBranches }] } · ถามไม่ได้ = null
+export const getKitchenAutoPrintStatus = async () => {
+  try {
+    const data = await apiGet({ action: 'getKitchenAutoPrint' }, 6000);
+    return data && data.success ? data : null;
+  } catch (e) { return null; }
 };
 
 // ── หน้าตั้งค่าเครื่องพิมพ์: สถานะคิวงานพิมพ์ของสาขา ──

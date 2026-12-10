@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import QRCode from 'qrcode';
-import { X, CheckCircle, ArrowLeft, CreditCard, Ticket, Smartphone, Tag, ChevronRight, Split, Clock, Printer, UserRound, QrCode } from 'lucide-react';
+import { X, CheckCircle, ArrowLeft, CreditCard, Ticket, Smartphone, Tag, ChevronRight, Split, Clock, Printer, UserRound, QrCode, Banknote } from 'lucide-react';
 import { crmEnabled, lookupMember, maskPhone, crmCall, newCouponRef } from '../utils/crm';
 import QrScanner from './QrScanner';
 import { isQrCode, scannerChar, useScannerWedge } from '../utils/qrScan';
 import { generatePromptPayPayload, generateDynamicQRFromRaw, parseKShopPayload } from '../utils/promptpay';
 import { scopedSlipCss } from '../utils/print80mm';
 import { getReceiptHeader } from '../utils/printServer';
-import { logoHtml } from '../utils/receiptStyle';
+import { logoHtml, taxBranchText, fmtTaxId } from '../utils/receiptStyle';
 import { menuCategoryLookup, discountAmount as calcDiscount } from '../utils/discount';
 
 // discountAmount คิดมาแล้วจาก utils/discount (ส่วนลดเฉพาะหมวด ลดเฉพาะยอดของหมวดนั้น)
@@ -22,13 +22,22 @@ const calcCharges = (subtotal, settings = {}, discountAmountIn = 0) => {
   return { subtotal, discountAmount, afterDiscount, sc, vat, grand: afterDiscount + sc + vat };
 };
 
+// ร้านไม่รับบัตรเครดิต/เดบิต — ซ่อนการชำระด้วยบัตร (และแยกจ่ายโอน+บัตร) · เปลี่ยนเป็น true เพื่อเปิดกลับ
+const CARD_ENABLED = false;
+// หน้าแสดง QR ให้ลูกค้าสแกนบนจอพนักงาน — ปิดไว้ ลูกค้าสแกน QR ในใบแจ้งยอดแทน · กด "เงินโอน" = ยืนยันรับเงินแล้ว
+const SHOW_STAFF_QR = false;
+
 const CheckoutModal = ({
   tableOrderItems = [], total = 0, orderNumber, tableNo = '',
   onClose, onComplete, lang = 'th',
   // ส่วนลดเลือกที่หน้าขาย (ปุ่มสแกนสมาชิก / ใช้ส่วนลด) ส่งมาเป็น initialDiscount · หน้านี้ไม่มีหน้าเลือกส่วนลดแล้ว
   settings = {}, initialDiscount = null, branchId = '', menu = [],
   // สมาชิกที่สแกนไว้แล้วที่หน้าขาย + รหัสการจองคูปองของบิล (คูปองที่ยิงที่หน้าขาย) → ไม่ต้องสแกนซ้ำ
-  initialMember = null, initialCouponRef = null
+  initialMember = null, initialCouponRef = null,
+  // Voucher ที่ใช้ไว้ที่หน้าขาย (ปุ่ม Voucher) + รหัสการจอง → หน้านี้ใช้ต่อ ไม่ต้องยิงซ้ำ (แก้ไข/เพิ่ม/เอาออกที่หน้าขาย)
+  initialVouchers = null, initialVoucherRef = null,
+  // ปุ่มรับเงินสด — แสดงเฉพาะแคชเชียร์และแอดมิน/ผู้จัดการ (ร้านรับโอน/QR เป็นหลัก · พนักงานทั่วไปไม่เห็น)
+  allowCash = false
 }) => {
   const [paymentStep, setPaymentStep] = useState('summary');
   // รับส่วนลดที่เลือกมาจากหน้าขายเป็นค่าตั้งต้น พนักงานจะได้ไม่ต้องเลือกซ้ำ
@@ -157,6 +166,13 @@ const CheckoutModal = ({
     const names = new Set((menu || []).filter(m => m && m.memberOnly === true).map(m => m.name));
     return [...new Set((tableOrderItems || []).map(i => i && i.ItemName).filter(n => names.has(n)))];
   }, [menu, tableOrderItems]);
+  // สมาชิกหลุด/ลูกค้าไม่มีบัตรแล้ว แต่เมนูสมาชิกส่งครัวไปแล้ว → พนักงานกดยืนยัน "ปิดบิลโดยไม่ใช้สมาชิก" ได้ (บันทึกไว้ในบันทึกการทำงาน)
+  const [skipMember, setSkipMember] = useState(false);
+  const memberBlock = memberOnlyInBill.length > 0 && !member && !skipMember;
+  const confirmSkipMember = () => {
+    if (!window.confirm(`ปิดบิลโดยไม่ใช้สมาชิก?\n\nบิลนี้มีเมนูเฉพาะสมาชิก: ${memberOnlyInBill.join(', ')}\nไม่มีบัตรสมาชิก = ไม่สะสมแต้ม/ไม่ใช้คูปอง และไม่นับโควตาเมนูสมาชิก\nระบบจะบันทึกชื่อพนักงานที่กดไว้ในบันทึกการทำงาน`)) return;
+    setSkipMember(true);
+  };
   // โควตาเมนูสมาชิกวันนี้ (หลังบ้าน > เมนูสมาชิก) — บิลนี้สั่งเกินที่เหลือ = ชำระเงินไม่ได้
   const [mQuota, setMQuota] = useState(null);
   const mqMemberId = member ? member.id : '';
@@ -240,8 +256,9 @@ const CheckoutModal = ({
 
   // ── Voucher (ใช้แทนเงิน ไม่ใช่ส่วนลด): ยิง QR / พิมพ์รหัส Voucher กระดาษ หรือสแกน QR Voucher ในบัตรสมาชิก LINE ──
   // ระบบสมาชิกตรวจและจองไว้กับบิลนี้ · ตัดเป็นใช้แล้วตอนบันทึกบิล · ยอดขาดจ่ายเพิ่มด้วยโอน/บัตร · ยอดเกินไม่ทอน
-  const voucherRef = useRef(newCouponRef('vc'));
-  const [vouchers, setVouchers] = useState([]);
+  const voucherRef = useRef(initialVoucherRef || newCouponRef('vc'));
+  const [vouchers, setVouchers] = useState(() => (Array.isArray(initialVouchers) ? initialVouchers : []));
+  const vouchersFromSales = !!initialVoucherRef && Array.isArray(initialVouchers) && initialVouchers.length > 0;
   const [voucherCode, setVoucherCode] = useState('');
   const [voucherBusy, setVoucherBusy] = useState(false);
   const [voucherErr, setVoucherErr] = useState('');
@@ -276,21 +293,32 @@ const CheckoutModal = ({
   const heldVouchers = useRef([]);
   useEffect(() => { heldVouchers.current = vouchers.map(v => v.id); }, [vouchers]);
   useEffect(() => () => {
-    if (!completedRef.current) heldVouchers.current.forEach(id => crmCall('crmVoucherRelease', { voucherId: id, ref: voucherRef.current, branchId }));
-  }, [branchId]);
+    // Voucher ที่มาจากหน้าขาย หน้าขายเป็นเจ้าของการจอง (กลับไปหน้าขายแล้วยังใช้อยู่) → ไม่ปล่อยที่นี่
+    if (!completedRef.current && !initialVoucherRef) heldVouchers.current.forEach(id => crmCall('crmVoucherRelease', { voucherId: id, ref: voucherRef.current, branchId }));
+  }, [branchId, initialVoucherRef]);
   // rest = วิธีจ่ายส่วนที่ขาด ('transfer' | 'card') · ไม่ส่ง = Voucher ครบยอด
   const handleVoucherPay = (rest) => {
     if (!vouchers.length) return;
     if (voucherShort <= 0) { setPendingComplete({ method: 'Voucher', details: { voucher: grand } }); setPaymentStep('success'); return; }
     const details = { voucher: voucherTotal, [rest]: voucherShort };
     setPendingComplete({ method: 'แยกจ่าย', details });
-    if (rest === 'transfer') { setTransferDue(voucherShort); setPaymentStep('transfer'); } else setPaymentStep('success');
+    if (rest === 'transfer' && SHOW_STAFF_QR) { setTransferDue(voucherShort); setPaymentStep('transfer'); } else setPaymentStep('success');
   };
 
   const handleConfirmPayment = (method) => {
     // เงินโอน: ยืนยันรับเงินแล้วไปหน้าใบเสร็จเลย (ไม่มีหน้าแนบสลิปแล้ว)
     setPendingComplete({ method });
     setPaymentStep('success');
+  };
+
+  // เงินโอน/QR: กดยืนยันรับเงินแล้วบันทึกบิล + พิมพ์ใบเสร็จทันที ไม่ต้องผ่านหน้าพรีวิว
+  // (หน้าพรีวิวยังไม่ได้บันทึกบิล — ปิดหน้าต่างทิ้งที่หน้านั้น = บิลไม่ถูกบันทึก)
+  // ตั้งวิธีชำระก่อน แล้วให้ useEffect ด้านล่างปิดบิลหลังค่าในหน้าจออัปเดตแล้ว ใบเสร็จจะได้มีวิธีชำระที่ถูก
+  const [autoFinish, setAutoFinish] = useState(false);
+  const confirmTransferAndFinish = () => {
+    if (transferDue === null) setPendingComplete({ method: 'เงินโอน' });   // ไม่ใช่แยกจ่าย Voucher + โอน (ตั้งวิธีชำระไว้แล้ว)
+    setPaymentStep('success');
+    setAutoFinish(true);
   };
 
   const handleConfirmSplit = () => {
@@ -305,6 +333,24 @@ const CheckoutModal = ({
   const paidMethod = (pendingComplete?.method || '') + (pd && pendingComplete?.method === 'แยกจ่าย'
     ? ' (' + Object.entries(pd).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${PAY_PART[k] || k} ฿${Number(v).toLocaleString()}`).join(' + ') + ')' : '');
   const voucherCodes = pd && pd.voucher > 0 ? vouchers.map(v => v.code).join(', ') : '';
+  // แถววิธีชำระ — กระดาษกว้าง 32 ตัวอักษร แยกจ่ายจึงพิมพ์ทีละบรรทัด (บรรทัดเดียว "แยกจ่าย (Voucher ฿100 + โอน ฿68)" ยาวเกิน)
+  const paymentRows = () => {
+    const out = [];
+    const m2 = (n) => (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (pd && pendingComplete?.method === 'แยกจ่าย') {
+      out.push({ label: 'ชำระโดย', value: 'แยกจ่าย', group: 'pay' });
+      (pd.voucher > 0 ? voucherAlloc() : []).forEach(a => {
+        const v = vouchers.find(x => x.id === a.id);
+        out.push({ label: ` Voucher ${v ? v.code : ''}`.trimEnd(), value: m2(a.amount), group: 'pay' });
+      });
+      Object.entries(pd).filter(([k, v]) => k !== 'voucher' && Number(v) > 0)
+        .forEach(([k, v]) => out.push({ label: ` ${PAY_PART[k] || k}`, value: m2(v), group: 'pay' }));
+    } else if (paidMethod) {
+      out.push({ label: 'ชำระโดย', value: paidMethod, group: 'pay' });
+      if (voucherCodes) out.push({ label: 'Voucher', value: voucherCodes, group: 'pay' });
+    }
+    return out;
+  };
   // no = เลขที่บิล (เซิร์ฟเวอร์ออกตอนบันทึก) · abb=false = ใบเสร็จธรรมดา ใช้ตอนยังบันทึกบิลไม่สำเร็จ
   const buildReceiptHtml = (no = orderNumber, abb = true) => {
     const now = new Date().toLocaleString('th-TH', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -318,7 +364,7 @@ const CheckoutModal = ({
       // ชื่อ/ตัวเลือก/หมายเหตุมาจากที่คนพิมพ์ (รวมหมายเหตุที่ลูกค้าพิมพ์เองในหน้าสแกนสั่ง) — ต้อง escape ก่อนใส่เป็น HTML
       const name = esc(it.ItemName);
       const opt = it.Options ? `<div class="opt">${esc(it.Options)}</div>` : '';
-      return `<div class="it"><div class="row"><span>${qty}× ${name}</span><span>฿${price.toLocaleString()}${isAbb ? ' V' : ''}</span></div>${opt}</div>`;
+      return `<div class="it"><div class="row"><span>${qty}× ${name}</span><span>฿${price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>${opt}</div>`;
     }).join('');
     const line = (k, v, cls = '') => `<div class="row ${cls}"><span>${k}</span><span>${v}</span></div>`;
     const rate = Number(h.vatRate) > 0 ? Number(h.vatRate) : 7;
@@ -329,21 +375,23 @@ const CheckoutModal = ({
     const headLines = [
       ...(h.showAddress !== false ? esc(h.address).split(/\r?\n/).map(x => x.trim()).filter(Boolean) : []),
       h.phone && h.showPhone !== false ? `โทร ${esc(h.phone)}` : '',
-      isAbb ? `เลขผู้เสียภาษี ${esc(h.taxId)}` : '',
+      isAbb ? `เลขผู้เสียภาษี ${esc(fmtTaxId(h.taxId))}` : '',
+      isAbb ? taxBranchText(h.taxBranch) : '',
       isAbb && esc(h.posId) ? `POS ID: ${esc(h.posId)}` : ''
     ].filter(Boolean).map(x => `<div class="c sm">${x}</div>`).join('');
+    const legal = isAbb && esc(h.legalName) && esc(h.legalName) !== esc(h.name) ? `<div class="c sm">${esc(h.legalName)}</div>` : '';
+    const payHtml = paymentRows().map(r => line(esc(r.label), esc(r.value))).join('')
+      + (member ? line('สมาชิก', esc(member.id)) : '');
     return `
       ${logoHtml(h)}
       ${showName ? `<div class="c xl">${esc(h.name) || 'เสน่ห์'}</div>` : ''}
+      ${legal}
       ${headLines}
-      <div class="c sm">${isAbb ? 'ใบกำกับภาษีอย่างย่อ / TAX INV (ABB)' : 'ใบเสร็จรับเงิน / RECEIPT'}</div>
       <div class="hr"></div>
-      ${line(isAbb ? 'เลขที่' : 'บิลเลขที่', esc(no) || '-')}
-      ${tableNo ? line('โต๊ะ', esc(tableNo)) : ''}
+      ${isAbb ? '<div class="c lg">ใบกำกับภาษีอย่างย่อ</div><div class="c sm">TAX INVOICE (ABB)</div>' : '<div class="c sm">ใบเสร็จรับเงิน / RECEIPT</div>'}
+      <div class="hr"></div>
+      ${line('เลขที่ ' + (esc(no) || '-'), tableNo ? 'โต๊ะ ' + esc(tableNo) : '')}
       ${line('วันที่', now)}
-      ${paidMethod ? line('ชำระโดย', esc(paidMethod)) : ''}
-      ${voucherCodes ? line('Voucher', esc(voucherCodes)) : ''}
-      ${member ? line('สมาชิก', esc(member.id)) : ''}
       <div class="hr"></div>
       ${rows}
       <div class="hr"></div>
@@ -352,9 +400,10 @@ const CheckoutModal = ({
       ${sc > 0 ? line(`เซอร์วิสชาร์จ ${settings.serviceCharge.rate}%`, `+฿${sc.toLocaleString()}`) : ''}
       ${vat > 0 ? line(`VAT ${settings.vat.rate}%`, `+฿${vat.toLocaleString()}`) : ''}
       <div class="hr"></div>
-      <div class="row tot"><span>รวมทั้งสิ้น</span><span>฿${m2(grand)}</span></div>
+      <div class="row tot"><span>ยอดสุทธิ</span><span>฿${m2(grand)}</span></div>
       <div class="hr"></div>
-      ${isAbb ? `${line('มูลค่าสินค้าเสียภาษี (V)', m2(vatable))}${line(`ภาษีมูลค่าเพิ่ม ${rate}%`, m2(Math.round((grand - vatable) * 100) / 100))}<div class="c sm">ราคารวมภาษีมูลค่าเพิ่มแล้ว (VAT Included)</div><div class="hr"></div>` : ''}
+      ${isAbb ? `${line('มูลค่าสินค้าเสียภาษี', m2(vatable))}${line(`ภาษีมูลค่าเพิ่ม ${rate}%`, m2(Math.round((grand - vatable) * 100) / 100))}<div class="c sm">ราคารวมภาษีมูลค่าเพิ่มแล้ว (VAT Included)</div><div class="hr"></div>` : ''}
+      ${payHtml ? payHtml + '<div class="hr"></div>' : ''}
       <div class="c sm">${esc(h.footer) || 'ขอบคุณที่ใช้บริการ'}</div>
     `;
   };
@@ -367,9 +416,9 @@ const CheckoutModal = ({
     if (hasDiscount) summary.push({ label: `ส่วนลด ${selectedDiscount?.name || ''}`.trim(), value: `-${money2(discountAmount)}` });
     if (sc > 0) summary.push({ label: `เซอร์วิสชาร์จ ${settings.serviceCharge.rate}%`, value: money2(sc) });
     if (vat > 0) summary.push({ label: `VAT ${settings.vat.rate}%`, value: money2(vat) });
-    if (paidMethod) summary.push({ label: 'ชำระโดย', value: paidMethod });
-    if (voucherCodes) summary.push({ label: 'Voucher', value: voucherCodes });
-    if (member) summary.push({ label: 'สมาชิก', value: `${member.id}${member.phone ? ' ' + maskPhone(member.phone) : ''}` });
+    // วิธีชำระ / สมาชิก = group 'pay' → Print Server พิมพ์ต่อท้ายหลังส่วนภาษี (รุ่นเก่าพิมพ์ในสรุปยอดเหมือนเดิม)
+    summary.push(...paymentRows());
+    if (member) summary.push({ label: 'สมาชิก', value: `${member.id}${member.phone ? ' ' + maskPhone(member.phone) : ''}`, group: 'pay' });
     return {
       id: no,
       orderNumber: no || '-',
@@ -397,12 +446,20 @@ const CheckoutModal = ({
     const pc = pendingComplete || { method: 'เงินสด' };
     completedRef.current = true;
     const crmCoupon = member && selectedDiscount && selectedDiscount.crmCoupons
-      ? { ids: selectedDiscount.crmCoupons.map(c => c.id), ref: couponRef.current, discount: discountAmount } : null;
+      ? { ids: selectedDiscount.crmCoupons.map(c => c.id), ref: couponRef.current, discount: discountAmount,
+          // ยอดแยกทีละใบ → หลังบ้าน > รายงาน > ส่วนลด
+          list: selectedDiscount.crmCoupons.map(c => ({ id: c.id, code: c.code, title: c.title, discount: c.discount })) } : null;
     const usedVouchers = pc.details && pc.details.voucher > 0 ? { list: voucherAlloc(), ref: voucherRef.current } : null;
     // สแกน Voucher ไว้แต่สุดท้ายจ่ายวิธีอื่น → ปล่อยคืน
     if (!usedVouchers) vouchers.forEach(v => crmCall('crmVoucherRelease', { voucherId: v.id, ref: voucherRef.current, branchId }));
-    onComplete(grand, pc.method, pc.details, { print, receiptOrder: buildReceiptOrder(), buildReceiptHtml, member, discountAmount, discountName: selectedDiscount ? selectedDiscount.name : '', crmCoupon, vouchers: usedVouchers });
+    onComplete(grand, pc.method, pc.details, { print, receiptOrder: buildReceiptOrder(), buildReceiptHtml, member, discountAmount, discountName: selectedDiscount ? selectedDiscount.name : '', crmCoupon, vouchers: usedVouchers, memberSkipped: !member && memberOnlyInBill.length > 0 ? memberOnlyInBill : null });
   };
+
+  useEffect(() => {
+    if (!autoFinish || !pendingComplete) return;
+    setAutoFinish(false);
+    finalizeComplete(true);
+  }, [autoFinish, pendingComplete]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const PriceBreakdown = ({ compact = false }) => (
     <div style={{
@@ -562,11 +619,26 @@ const CheckoutModal = ({
                 )}
               </div>
             )}
-            {memberOnlyInBill.length > 0 && !member && (
+            {memberBlock && (
               <div role="alert" style={{ border: '2px solid #c8102e', background: '#fdf2f4', color: '#7a0a1c', borderRadius: '12px', padding: '0.7rem 0.9rem', marginBottom: '0.75rem', fontWeight: 700, fontSize: '0.9rem' }}>
                 👑 {lang === 'th'
                   ? `บิลนี้มีเมนูเฉพาะสมาชิก (${memberOnlyInBill.join(', ')}) · ยิง QR บัตรสมาชิกก่อนชำระเงิน`
                   : `Members-only items in this bill (${memberOnlyInBill.join(', ')}) · scan the member card first`}
+                <div style={{ fontWeight: 500, fontSize: '0.8rem', marginTop: '6px' }}>
+                  {lang === 'th' ? 'สมาชิกหลุด / ลูกค้าไม่มีบัตรแล้ว แต่อาหารส่งครัวไปแล้ว:' : 'Member lost but the food was already sent:'}
+                </div>
+                <button type="button" onClick={confirmSkipMember}
+                  style={{ marginTop: '6px', width: '100%', border: '1.5px solid #8e0b20', background: '#fff', color: '#7a0a1c', borderRadius: '8px', padding: '8px', fontWeight: 800, fontSize: '0.88rem', cursor: 'pointer' }}>
+                  {lang === 'th' ? 'ปิดบิลโดยไม่ใช้สมาชิก' : 'Close bill without member'}
+                </button>
+              </div>
+            )}
+            {skipMember && !member && memberOnlyInBill.length > 0 && (
+              <div style={{ border: '1px dashed #8e0b20', background: '#fdf2f4', color: '#7a0a1c', borderRadius: '10px', padding: '0.5rem 0.8rem', marginBottom: '0.75rem', fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span style={{ flex: 1 }}>👑 {lang === 'th' ? `ปิดบิลโดยไม่ใช้สมาชิก (${memberOnlyInBill.join(', ')}) · บันทึกไว้ในบันทึกการทำงาน` : `Closing without member (${memberOnlyInBill.join(', ')}) · logged`}</span>
+                <button type="button" onClick={() => setSkipMember(false)} style={{ border: 0, background: 'transparent', color: '#8e0b20', fontWeight: 700, textDecoration: 'underline', cursor: 'pointer', fontSize: '0.8rem' }}>
+                  {lang === 'th' ? 'ยกเลิก' : 'Undo'}
+                </button>
               </div>
             )}
             {quotaProblem && (
@@ -575,10 +647,11 @@ const CheckoutModal = ({
               </div>
             )}
             <button
-              onClick={() => setPaymentStep('payment_method')}
-              disabled={(memberOnlyInBill.length > 0 && !member) || !!quotaProblem}
+              // มี Voucher จากหน้าขายแล้ว → ไปหน้า Voucher เลย เก็บเฉพาะยอดที่เหลือ
+              onClick={() => setPaymentStep(vouchersFromSales ? 'voucher' : 'payment_method')}
+              disabled={memberBlock || !!quotaProblem}
               className="confirm-btn"
-              style={{ width: '100%', background: 'linear-gradient(135deg, #c8102e 0%, #a50d25 100%)', color: '#ffffff', fontWeight: '800', ...((memberOnlyInBill.length > 0 && !member) || quotaProblem ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+              style={{ width: '100%', background: 'linear-gradient(135deg, #c8102e 0%, #a50d25 100%)', color: '#ffffff', fontWeight: '800', ...(memberBlock || quotaProblem ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
             >
               {lang === 'th' ? `ดำเนินการชำระเงิน ฿${grand.toLocaleString()}` : `Proceed to Payment ฿${grand.toLocaleString()}`}
               <ChevronRight size={18} style={{ display: 'inline', verticalAlign: 'middle', marginLeft: '6px' }} />
@@ -599,7 +672,7 @@ const CheckoutModal = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
               {/* เงินโอน */}
               <button
-                onClick={() => { setTransferDue(null); setPaymentStep('transfer'); }}
+                onClick={() => { setTransferDue(null); if (SHOW_STAFF_QR) setPaymentStep('transfer'); else { setPendingComplete({ method: 'เงินโอน' }); setPaymentStep('success'); setAutoFinish(true); } }}
                 style={{ display: 'flex', alignItems: 'center', gap: '1rem', background: '#f5f5f5', border: '2px solid #d0d0d0', borderRadius: '14px', padding: '1rem 1.25rem', color: '#141414', cursor: 'pointer', textAlign: 'left', transition: 'all 0.18s', fontFamily: 'inherit', width: '100%' }}
                 onMouseOver={e => e.currentTarget.style.background = '#efefef'}
                 onMouseOut={e => e.currentTarget.style.background = '#f5f5f5'}
@@ -608,13 +681,33 @@ const CheckoutModal = ({
                   <Smartphone size={28} color="#141414" />
                 </div>
                 <div>
-                  <div style={{ fontWeight: '800', fontSize: '1.05rem', marginBottom: '2px', color: '#000000' }}>{lang === 'th' ? 'เงินโอน / QR Code' : 'Transfer / QR Code'}</div>
-                  <div style={{ color: '#000000', fontSize: '0.85rem', fontWeight: '600' }}>{lang === 'th' ? 'สแกน QR ที่เคาน์เตอร์' : 'Scan QR at the counter'}</div>
+                  <div style={{ fontWeight: '800', fontSize: '1.05rem', marginBottom: '2px', color: '#1e40af' }}>{lang === 'th' ? 'เงินโอน / QR Code' : 'Transfer / QR Code'}</div>
+                  <div style={{ color: '#1d4ed8', fontSize: '0.85rem', fontWeight: '600' }}>{SHOW_STAFF_QR
+                    ? (lang === 'th' ? 'สแกน QR ที่เคาน์เตอร์' : 'Scan QR at the counter')
+                    : (lang === 'th' ? 'ลูกค้าสแกน QR ในใบแจ้งยอด · กดเมื่อได้รับเงินแล้ว' : 'Customer scans the QR on the check bill · tap once received')}</div>
                 </div>
               </button>
 
-              {/* บัตรเครดิต */}
-              <button
+              {/* เงินสด — เฉพาะแคชเชียร์/แอดมิน · กดแล้วบันทึกบิล พิมพ์ใบเสร็จ และเปิดลิ้นชักเก็บเงินทันที */}
+              {allowCash && (
+                <button
+                  onClick={() => { setTransferDue(null); setPendingComplete({ method: 'เงินสด' }); setPaymentStep('success'); setAutoFinish(true); }}
+                  style={{ display: 'flex', alignItems: 'center', gap: '1rem', background: '#f0fdf4', border: '2px solid #bbf7d0', borderRadius: '14px', padding: '1rem 1.25rem', color: '#141414', cursor: 'pointer', textAlign: 'left', transition: 'all 0.18s', fontFamily: 'inherit', width: '100%' }}
+                  onMouseOver={e => e.currentTarget.style.background = '#dcfce7'}
+                  onMouseOut={e => e.currentTarget.style.background = '#f0fdf4'}
+                >
+                  <div style={{ background: '#dcfce7', borderRadius: '50%', padding: '0.6rem', flexShrink: 0 }}>
+                    <Banknote size={28} color="#16a34a" />
+                  </div>
+                  <div>
+                    <div style={{ fontWeight: '800', fontSize: '1.05rem', marginBottom: '2px', color: '#166534' }}>{lang === 'th' ? 'เงินสด' : 'Cash'}</div>
+                    <div style={{ color: '#15803d', fontSize: '0.85rem', fontWeight: '600' }}>{lang === 'th' ? 'กดเมื่อรับเงินสดแล้ว · บันทึกบิลและพิมพ์ใบเสร็จทันที' : 'Tap once cash is received · saves and prints right away'}</div>
+                  </div>
+                </button>
+              )}
+
+              {/* บัตรเครดิต — ปิดไว้ (ร้านไม่รับบัตร) · เปิดใหม่ได้ที่ CARD_ENABLED */}
+              {CARD_ENABLED && <button
                 onClick={() => setPaymentStep('card')}
                 style={{ display: 'flex', alignItems: 'center', gap: '1rem', background: '#fdf2f4', border: '2px solid #fbe0e4', borderRadius: '14px', padding: '1rem 1.25rem', color: '#141414', cursor: 'pointer', textAlign: 'left', transition: 'all 0.18s', fontFamily: 'inherit', width: '100%' }}
                 onMouseOver={e => e.currentTarget.style.background = '#fbe0e4'}
@@ -627,7 +720,7 @@ const CheckoutModal = ({
                   <div style={{ fontWeight: '800', fontSize: '1.05rem', marginBottom: '2px', color: '#8e0b20' }}>{lang === 'th' ? 'บัตรเครดิต / เดบิต' : 'Credit / Debit Card'}</div>
                   <div style={{ color: '#a50d25', fontSize: '0.85rem', fontWeight: '600' }}>{lang === 'th' ? 'รูดบัตร EDC ที่เคาน์เตอร์' : 'Swipe card at the counter'}</div>
                 </div>
-              </button>
+              </button>}
 
               {/* Voucher (ใช้แทนเงิน) — ต้องเชื่อมระบบสมาชิก */}
               {crmOn && (
@@ -647,8 +740,8 @@ const CheckoutModal = ({
                 </button>
               )}
 
-              {/* แยกจ่าย */}
-              <button
+              {/* แยกจ่าย (โอน + บัตร) — ไม่รับบัตรแล้วเหลือวิธีเดียว จึงซ่อนด้วย · Voucher + โอน ใช้ปุ่ม Voucher */}
+              {CARD_ENABLED && <button
                 onClick={() => { setSplitTransfer(''); setSplitCard(''); setPaymentStep('split'); }}
                 style={{ display: 'flex', alignItems: 'center', gap: '1rem', background: '#fdf2f4', border: '2px solid #d0d0d0', borderRadius: '14px', padding: '1rem 1.25rem', color: '#141414', cursor: 'pointer', textAlign: 'left', transition: 'all 0.18s', fontFamily: 'inherit', width: '100%' }}
                 onMouseOver={e => e.currentTarget.style.background = '#f1f1f1'}
@@ -661,7 +754,7 @@ const CheckoutModal = ({
                   <div style={{ fontWeight: '800', fontSize: '1.05rem', marginBottom: '2px', color: '#141414' }}>{lang === 'th' ? 'แยกจ่าย (หลายวิธี)' : 'Split Payment'}</div>
                   <div style={{ color: '#141414', fontSize: '0.85rem', fontWeight: '600' }}>{lang === 'th' ? 'ระบุจำนวนเงินแต่ละประเภท' : 'Specify amount per method'}</div>
                 </div>
-              </button>
+              </button>}
             </div>
           </>
         )}
@@ -682,7 +775,12 @@ const CheckoutModal = ({
               <div style={{ fontSize: '2.2rem', fontWeight: '900', color: '#c8102e', lineHeight: 1 }}>฿{grand.toLocaleString()}</div>
             </div>
 
-            <form onSubmit={e => { e.preventDefault(); addVoucher(); }} style={{ display: 'flex', gap: '8px', marginBottom: '6px' }}>
+            {vouchersFromSales && (
+              <div style={{ background: '#f5f3ff', border: '1px solid #ddd6fe', color: '#5b21b6', borderRadius: '10px', padding: '0.5rem 0.75rem', fontSize: '0.82rem', fontWeight: 600, marginBottom: '0.6rem' }}>
+                {lang === 'th' ? 'Voucher ใส่ไว้ที่หน้าขายแล้ว · จะเพิ่มหรือเอาออก กดย้อนกลับไปที่ปุ่ม Voucher ในหน้าขาย' : 'Vouchers were added on the sales screen · go back to change them'}
+              </div>
+            )}
+            {!vouchersFromSales && <form onSubmit={e => { e.preventDefault(); addVoucher(); }} style={{ display: 'flex', gap: '8px', marginBottom: '6px' }}>
               <label htmlFor="voucher-code" className="sr-only" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>{lang === 'th' ? 'รหัส Voucher' : 'Voucher code'}</label>
               <input
                 id="voucher-code" value={voucherCode} autoComplete="off" autoFocus
@@ -704,10 +802,10 @@ const CheckoutModal = ({
                 style={{ border: 0, background: '#141414', color: '#fff', borderRadius: '8px', padding: '0 16px', fontWeight: 800, opacity: voucherBusy || !voucherCode.trim() ? 0.5 : 1 }}>
                 {voucherBusy ? '…' : (lang === 'th' ? 'เพิ่ม' : 'Add')}
               </button>
-            </form>
-            <div style={{ fontSize: '0.78rem', color: '#5a5a5a', marginBottom: '0.75rem' }}>
+            </form>}
+            {!vouchersFromSales && <div style={{ fontSize: '0.78rem', color: '#5a5a5a', marginBottom: '0.75rem' }}>
               {lang === 'th' ? 'Voucher กระดาษ: ยิง QR หรือพิมพ์รหัสบนใบ · Voucher ในบัตรสมาชิก LINE: ให้ลูกค้ากด "ใช้ Voucher" แล้วยิง QR' : 'Paper voucher: scan or type the code · LINE member voucher: customer taps "Use voucher", then scan'}
-            </div>
+            </div>}
             {voucherErr && <div role="alert" style={{ color: '#dc2626', fontSize: '0.88rem', fontWeight: 700, marginBottom: '0.75rem' }}>{voucherErr}</div>}
 
             {vouchers.map(v => (
@@ -717,7 +815,7 @@ const CheckoutModal = ({
                   <div style={{ fontWeight: 800 }}>{v.title} <span style={{ color: '#7a0a1c' }}>฿{Number(v.value).toLocaleString()}</span></div>
                   <div style={{ fontSize: '0.78rem', color: '#5a5a5a' }}>{v.code}{v.memberName ? ` · ${v.memberName}` : ''}</div>
                 </div>
-                <button type="button" onClick={() => removeVoucher(v)} style={{ border: '1px solid #d0d0d0', background: '#fff', borderRadius: '8px', padding: '6px 10px', fontWeight: 700 }}>{lang === 'th' ? 'เอาออก' : 'Remove'}</button>
+                {!vouchersFromSales && <button type="button" onClick={() => removeVoucher(v)} style={{ border: '1px solid #d0d0d0', background: '#fff', borderRadius: '8px', padding: '6px 10px', fontWeight: 700 }}>{lang === 'th' ? 'เอาออก' : 'Remove'}</button>}
               </div>
             ))}
 
@@ -745,11 +843,11 @@ const CheckoutModal = ({
                 <p style={{ fontWeight: 800, color: '#141414', margin: '0 0 0.5rem' }}>{lang === 'th' ? `จ่ายส่วนที่เหลือ ฿${voucherShort.toLocaleString()} ด้วย` : `Pay the remaining ฿${voucherShort.toLocaleString()} by`}</p>
                 <div style={{ display: 'flex', gap: '0.6rem' }}>
                   <button onClick={() => handleVoucherPay('transfer')} className="confirm-btn" style={{ flex: 1, background: '#141414', color: '#fff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                    <Smartphone size={18} /> {lang === 'th' ? 'เงินโอน / QR' : 'Transfer / QR'}
+                    <Smartphone size={18} /> {SHOW_STAFF_QR ? (lang === 'th' ? 'เงินโอน / QR' : 'Transfer / QR') : (lang === 'th' ? 'ได้รับเงินโอนแล้ว' : 'Transfer received')}
                   </button>
-                  <button onClick={() => handleVoucherPay('card')} className="confirm-btn" style={{ flex: 1, background: '#a50d25', color: '#fff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                  {CARD_ENABLED && <button onClick={() => handleVoucherPay('card')} className="confirm-btn" style={{ flex: 1, background: '#a50d25', color: '#fff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
                     <CreditCard size={18} /> {lang === 'th' ? 'บัตรเครดิต/เดบิต' : 'Card'}
-                  </button>
+                  </button>}
                 </div>
               </>
             )}
@@ -949,7 +1047,7 @@ const CheckoutModal = ({
               <p style={{ color: '#454545', fontSize: '0.88rem', marginBottom: '1rem', fontWeight: '600' }}>
                 {lang === 'th' ? 'บิลเลขที่:' : 'Bill No:'} <strong style={{ color: '#c8102e' }}>{orderNumber}</strong>
               </p>
-              <button onClick={() => (transferDue !== null ? setPaymentStep('success') : handleConfirmPayment('เงินโอน'))} className="confirm-btn" style={{ background: '#141414', color: '#ffffff', width: '100%', fontWeight: '800' }}>
+              <button onClick={confirmTransferAndFinish} className="confirm-btn" style={{ background: '#141414', color: '#ffffff', width: '100%', fontWeight: '800' }}>
                 <CheckCircle size={18} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '6px' }} />
                 {lang === 'th' ? 'ยืนยันรับเงินโอนแล้ว' : 'Confirm Transfer Received'}
               </button>
@@ -1018,6 +1116,11 @@ const CheckoutModal = ({
                 {lang === 'th' ? 'เสร็จสิ้น' : 'Done'}
               </button>
             </div>
+            {/* กดวิธีชำระผิด → ย้อนกลับไปเลือกใหม่ (ยังไม่ได้บันทึกบิล) */}
+            <button type="button" onClick={() => { setPendingComplete(null); setPaymentStep(pendingComplete?.details?.voucher ? 'voucher' : 'payment_method'); }}
+              style={{ marginTop: '0.75rem', background: 'none', border: 'none', color: '#5a5a5a', fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+              <ArrowLeft size={16} /> {lang === 'th' ? 'ย้อนกลับ เลือกวิธีชำระใหม่' : 'Back to payment method'}
+            </button>
           </div>
         )}
 
