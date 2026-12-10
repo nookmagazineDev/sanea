@@ -2,11 +2,13 @@ import Wordmark from './Wordmark';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw, LogOut, Settings, Trash2, Plus, Minus,
-  MoreHorizontal, Globe, Receipt, Printer, Tag, X, UserRound, QrCode, Ticket, AlertTriangle
+  MoreHorizontal, Globe, Receipt, Printer, Tag, X, UserRound, QrCode, Ticket, AlertTriangle, Wine
 } from 'lucide-react';
 import { useMenuStock, fmtQty } from '../utils/menuStock';
 import VoucherDialog from './VoucherDialog';
 import QueuePanel from './QueuePanel';
+import DrinkDepositPanel from './DrinkDepositPanel';
+import { depositGet } from '../utils/drinkDeposit';
 import { queueApi } from '../utils/queue';
 import QrScanner from './QrScanner';
 import { crmEnabled, lookupMember, crmCall, newCouponRef } from '../utils/crm';
@@ -198,6 +200,20 @@ const PosSalesScreen = ({
     const id = setInterval(poll, 20000);
     return () => { stop = true; clearInterval(id); };
   }, [branchId, showQueue]);
+
+  // ── ฝากเครื่องดื่ม: ปุ่มถัดจากปุ่มคิว + จำนวนขวดที่ใกล้หมด/หมดอายุ ──
+  const canDeposit = can('pos.deposit');
+  const [showDeposit, setShowDeposit] = useState(false);
+  const [depositCounts, setDepositCounts] = useState(null);
+  useEffect(() => {
+    if (!canDeposit || showDeposit) return undefined;
+    let stop = false;
+    const poll = () => depositGet('getDrinkDeposits', { branch: branchId }).then(r => { if (!stop) setDepositCounts(r.counts || null); }).catch(() => {});
+    poll();
+    const id = setInterval(poll, 5 * 60 * 1000);
+    return () => { stop = true; clearInterval(id); };
+  }, [branchId, canDeposit, showDeposit]);
+  const depositAlert = depositCounts ? (Number(depositCounts.near) || 0) + (Number(depositCounts.expired) || 0) : 0;
   // โต๊ะที่จัดให้คิวได้ = โต๊ะทานที่ร้าน (+ VIP) พร้อมสถานะว่าง/มีคน
   const queueTables = useMemo(() => [...(zones.DineIn || []), ...(zones.VIP || [])].map(name => ({ name, free: tableState(name).status === 'free' })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -860,6 +876,14 @@ const PosSalesScreen = ({
             <Ticket size={15} /> {t('คิว', 'Queue')}
             {queueWaiting > 0 && <span style={{ background: '#ef4444', color: '#fff', borderRadius: 999, padding: '0 7px', fontSize: '0.75rem', marginLeft: 4 }}>{queueWaiting}</span>}
           </button>
+          {canDeposit && (
+            <button className="pos2-btn" onClick={() => setShowDeposit(true)} data-testid="drink-deposit-btn"
+              title={depositAlert > 0 ? t(`ขวดใกล้หมดอายุ/หมดอายุ ${depositAlert} รายการ`, `${depositAlert} deposits expiring/expired`) : undefined}
+              style={{ background: '#141414', color: '#fff', borderColor: '#141414' }}>
+              <Wine size={15} /> {t('ฝากเครื่องดื่ม', 'Drink deposit')}
+              {depositAlert > 0 && <span style={{ background: '#fbbf24', color: '#141414', borderRadius: 999, padding: '0 7px', fontSize: '0.75rem', marginLeft: 4 }}>{depositAlert}</span>}
+            </button>
+          )}
           {(isAdmin || isCashier) && (
             <button className="pos2-btn" onClick={onOpenAdmin}>
               <Settings size={15} /> {t('หลังบ้าน', 'Admin')}
@@ -1474,6 +1498,11 @@ const PosSalesScreen = ({
       {showQueue && (
         <QueuePanel branchId={branchId} tables={queueTables} onSeat={seatFromQueue}
           staff={currentUser?.username || ''} onClose={() => setShowQueue(false)} />
+      )}
+      {/* ── ฝากเครื่องดื่ม ── */}
+      {showDeposit && (
+        <DrinkDepositPanel branchId={branchId} menu={menuFromApp} categories={categories} itemInCategory={itemInCategory}
+          can={can} onCounts={setDepositCounts} onClose={() => setShowDeposit(false)} />
       )}
       {/* ── ส่วนลดของร้าน: ไม่ต้องสแกนสมาชิก ── */}
       {showVoucher && (

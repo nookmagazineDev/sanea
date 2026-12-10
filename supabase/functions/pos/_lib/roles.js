@@ -68,7 +68,11 @@ export const ACTION_PERMS = {
   saveIngredientWaste: ['bo.waste'], getStockWaste: ['bo.waste'],
   adjustMenuStock: ['bo.menuStock'],
   getBOM: ['bo.bom'],
-  savePrinters: ['bo.printers'], getPrintAgentKey: ['bo.printers']
+  savePrinters: ['bo.printers'], getPrintAgentKey: ['bo.printers'],
+  // ฝากเครื่องดื่ม — เบิกขวดที่หมดอายุแล้วตรวจสิทธิ์ pos.depositExpired เพิ่มใน drinkDeposit.js
+  getDrinkDeposits: ['pos.deposit'], createDrinkDeposit: ['pos.deposit'], takeDrinkDeposit: ['pos.deposit'], reprintDrinkDeposit: ['pos.deposit'],
+  removeDrinkDeposit: ['pos.depositExpired'],
+  saveDepositSettings: ['bo.deposit']
 };
 
 // null = คำสั่งนี้ไม่ได้ผูกกับสิทธิ์ (ใช้กติกาเดิม) · true/false = มี/ไม่มีสิทธิ์
@@ -80,4 +84,12 @@ export async function permAllows(action, tokenUser) {
   const cfg = await getRolesConfig();
   const perms = permsOf({ id: tokenUser.uid, isAdmin: false, isCashier: tokenUser.role === 'cashier' }, cfg);
   return need.some(k => perms.has(k));
+}
+
+// ผู้ใช้ (จาก token) มีสิทธิ์ key นี้ไหม — ใช้ตรวจเงื่อนไขเพิ่มภายในคำสั่ง (เช่น เบิกขวดที่หมดอายุแล้ว)
+export async function userHasPerm(tokenUser, key) {
+  if (!tokenUser) return false;
+  if (tokenUser.role === 'admin') return true;
+  const cfg = await getRolesConfig();
+  return permsOf({ id: tokenUser.uid, isAdmin: false, isCashier: tokenUser.role === 'cashier' }, cfg).has(key);
 }

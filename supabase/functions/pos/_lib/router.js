@@ -30,9 +30,10 @@ import { queueVoice } from './tts.js';
 import * as backoffice from './backoffice.js';
 import { env } from './env.js';
 import { Buffer } from 'node:buffer';
+import { getDrinkDeposits, getDepositSettings, saveDepositSettings, createDrinkDeposit, takeDrinkDeposit, removeDrinkDeposit, reprintDrinkDeposit } from './drinkDeposit.js';
 import { issueTaxInvoice, cancelTaxInvoice, reissueTaxInvoice, listTaxInvoices, listTaxCustomers, saveTaxCustomer, deleteTaxCustomer } from './taxInvoice.js';
 
-export const BUILD = '2026-12-10-sanea-golf';
+export const BUILD = '2026-12-10-sanea-deposit';
 
 // ตารางคำสั่งเขียน — ชื่อ action ตรงกับของเดิมทุกตัว
 // แก้เมนู/หมวดแล้วส่งเมนูล่าสุดไปให้ระบบสมาชิก
@@ -118,6 +119,12 @@ const POST_ACTIONS = {
   closeShift:              write.closeShift,
   savePaymentRecord:       write.savePaymentRecord,
   saveLiquorRecord:        write.saveLiquorRecord,
+  // ฝากเครื่องดื่ม (drinkDeposit.js)
+  createDrinkDeposit:      createDrinkDeposit,
+  takeDrinkDeposit:        takeDrinkDeposit,
+  removeDrinkDeposit:      removeDrinkDeposit,
+  reprintDrinkDeposit:     reprintDrinkDeposit,
+  saveDepositSettings:     saveDepositSettings,
   saveWasteRecord:         write.saveWasteRecord,
   saveStockCount:          write.saveStockCount,
 
@@ -257,6 +264,8 @@ async function handleExtraGet(action, params = {}, user = null) {
     // คงเหลือของเมนูที่นับสต็อก — หน้าขายขึ้นป้ายเหลือ/ใกล้หมด/หมด
     case 'getMenuStock':      return await getMenuStock(params);
     case 'getTimedSessions':  return await getTimedSessions(params);
+    case 'getDrinkDeposits':  return await getDrinkDeposits(params);
+    case 'getDepositSettings': return await getDepositSettings();
     case 'getIngredients':    return await getIngredientsList();
     case 'getEmployees':      return await backoffice.getEmployees(params);
     case 'getSchedule':       return await backoffice.getSchedule(params);
