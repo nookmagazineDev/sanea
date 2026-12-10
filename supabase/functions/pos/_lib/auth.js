@@ -154,7 +154,9 @@ const ALWAYS_LOGIN = new Set(['setMenuSoldOut', 'setKioskClosed', 'voidBill', 'e
   // รูปสลิปโอนเงินของลูกค้า (ชื่อ/เลขบัญชี) + จองพิมพ์ใบครัวของบิลที่สลิปผ่านอัตโนมัติ
   'getSlipImage', 'getSlipChecks', 'getSlipStatus', 'claimSlipKitchen', 'releaseSlipKitchen',
   // QR กลับบ้าน: บันทึกยอดขายตอนลูกค้ามารับ — คนนอกห้ามยิงปิดบิลเอง
-  'completeTakeawayOrder']);
+  'completeTakeawayOrder',
+  // ฝากเครื่องดื่ม: ชื่อ/เบอร์ลูกค้า + ลงชื่อพนักงานที่รับฝาก/เบิก
+  'getDrinkDeposits', 'createDrinkDeposit', 'takeDrinkDeposit', 'removeDrinkDeposit', 'reprintDrinkDeposit']);
 
 // เฉพาะแอดมินสำนักงานใหญ่ — ของที่มีผลกับทุกสาขา
 const HQ_ONLY = new Set([
@@ -163,7 +165,9 @@ const HQ_ONLY = new Set([
   'upsertPromotion', 'deletePromotion', 'savePromotions', 'saveDiscounts', 'uploadImage', 'uploadMenuImageHost',
   'saveBOM', 'upsertIngredient', 'deleteIngredient',
   // สต็อกของเมนู: นำเข้าเมนูจากชีท (แทนที่เมนูเดิม) · ค่าแจ้งเตือนขั้นต่ำ/หน่วย — แก้เมนูกลางเหมือน upsertMenu
-  'importMenuSheet', 'saveMenuStockSettings'
+  'importMenuSheet', 'saveMenuStockSettings',
+  // ตั้งค่าฝากเครื่องดื่ม (อายุการฝาก ฯลฯ) ใช้ร่วมทุกสาขา
+  'saveDepositSettings'
 ]);
 
 // แอดมิน (รวมผู้จัดการสาขา) — ตั้งค่าของสาขาตัวเอง
@@ -196,7 +200,7 @@ async function noPinYet() {
 }
 
 // อ่านข้อมูลรายสาขาของหลังบ้าน — พนักงานสาขาเห็นเฉพาะสาขาตัวเองเสมอ (แม้ไม่ได้ส่ง ?branch= มา)
-const BRANCH_READS = new Set(['getKitchenPrintFails', 'getSlipChecks', 'getSlipStatus', 'getSlipImage', 'getEmployees', 'getSchedule', 'getStockCountSheet', 'getRequisitions', 'getStockWaste', 'getMonthClose', 'getMenuStock', 'getTimedSessions']);
+const BRANCH_READS = new Set(['getKitchenPrintFails', 'getSlipChecks', 'getSlipStatus', 'getSlipImage', 'getEmployees', 'getSchedule', 'getStockCountSheet', 'getRequisitions', 'getStockWaste', 'getMonthClose', 'getMenuStock', 'getTimedSessions', 'getDrinkDeposits']);
 
 const RANK = { staff: 1, cashier: 2, admin: 3 };
 const need = (action) => {

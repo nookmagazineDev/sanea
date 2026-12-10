@@ -21,7 +21,10 @@ export const KINDS = {
   queue_skip: 'ข้ามคิว',
   queue_cancel: 'ยกเลิกคิว',
   timer_start: 'เริ่มจับเวลา',
-  timer_edit: 'แก้เวลาจับเวลา'
+  timer_edit: 'แก้เวลาจับเวลา',
+  deposit_in: 'รับฝากเครื่องดื่ม',
+  deposit_out: 'เบิกเครื่องดื่มฝาก',
+  deposit_remove: 'ลบรายการฝาก'
 };
 // เหตุการณ์ที่เกิดที่หน้าเว็บ (เซิร์ฟเวอร์ไม่เห็นเอง) ให้หน้าเว็บส่งมาบันทึก
 export const CLIENT_KINDS = new Set(['kitchen_print', 'kitchen_print_fail', 'prebill', 'member_skip']);

@@ -26,10 +26,24 @@
 - ลูกค้าสแกน QR สั่งเข้าโต๊ะ แล้วจ่ายกับพนักงาน (`kioskTableOrder`) — ใบครัวของออเดอร์ QR พิมพ์ผ่าน Print Server
 - ตัดออกตาม GolfPlanet: เมนูรายสาขา, เมนูสมาชิก, จอครัว `/kitchen`, บันทึกการเตรียม, ลูกค้าจ่ายเองผ่านหน้าคีออส
 
+### ฝากเครื่องดื่ม
+
+- หน้าขาย › ปุ่ม **ฝากเครื่องดื่ม** (สีดำ ถัดจากปุ่มคิว) — รับฝาก: ชื่อลูกค้า เบอร์ (ไม่บังคับ) ชนิดเหล้า (จากเมนู หรือพิมพ์เอง) ปริมาณที่เหลือ จำนวนขวด วันที่ฝาก
+  วันหมดอายุคำนวณให้ = วันที่ฝาก + อายุการฝาก แล้วพิมพ์ป้ายแปะขวด (เลขที่ `D-0001` …) ออกเครื่องพิมพ์ใบเสร็จ 80 มม.
+- รายการที่ฝากไว้: ค้นหาชื่อ/เบอร์/เลขที่ · กรอง ใกล้หมดอายุ / หมดอายุ / เบิก-ลบแล้ว · เบิก · พิมพ์ซ้ำ · ลบ (ใส่เหตุผล)
+- ตัวเลขสีเหลืองบนปุ่ม = จำนวนขวดที่ใกล้หมดอายุ + หมดอายุแล้ว
+- หลังบ้าน › หน้าร้าน › **ตั้งค่าฝากเครื่องดื่ม** (แอดมิน): อายุการฝาก · เตือนก่อนหมดอายุกี่วัน · หมวดเมนูที่เป็นชนิดเหล้า · ตัวเลือกปริมาณ ·
+  เครื่องพิมพ์ · พิมพ์ทันที · ใบรับฝากให้ลูกค้า · บังคับเบอร์ · ข้อความท้ายป้าย (เก็บใน Settings `drink_deposit`)
+  เปลี่ยนอายุแล้วมีผลกับขวดที่ฝากใหม่เท่านั้น
+- สิทธิ์: "ฝาก / เบิกเครื่องดื่ม" (ค่าเริ่มต้น แคชเชียร์ขึ้นไป) · "เบิกขวดที่หมดอายุแล้ว / ลบรายการฝาก" (ผู้จัดการขึ้นไป) — ต้องล็อกอินพนักงานเสมอ
+- รับฝาก / เบิก / ลบ ลงบันทึกการทำงาน (ตัวกรอง "ฝากเครื่องดื่ม")
+- ตาราง `dbo.drinkdeposits` (`supabase/migrations/20261210150000_drink_deposits.sql`) · ป้ายต้องใช้ Print Server **1.23.0** ขึ้นไป
+- หน้าเดิม `/liquor` (บันทึกฝาก/เบิกแบบรายการ ตาราง `dbo.liquorstorage`) ยังอยู่ ไม่ได้ย้ายข้อมูลมา
+
 ### ขั้นตอนเปิดใช้ (ทำตามลำดับ)
 
 1. เปิดโปรเจกต์ที่หน้า Supabase ถ้าหยุดอยู่ (Restore project)
-2. รันไฟล์ `supabase/migrations/20261210090000_golfplanet_features.sql` (SQL Editor หรือ `npx supabase db push`) —
+2. รันไฟล์ `supabase/migrations/20261210090000_golfplanet_features.sql` และ `20261210150000_drink_deposits.sql` (SQL Editor หรือ `npx supabase db push`) —
    เพิ่มคอลัมน์/ตารางใหม่อย่างเดียว ไม่ลบข้อมูลเดิม รันซ้ำได้
 3. Deploy API (หัวข้อถัดไป)
 4. Deploy หน้าเว็บ (Vercel) ตามปกติ
@@ -46,9 +60,9 @@ npx supabase login
 npx supabase functions deploy pos --project-ref gdcdbzwhucqkxrjlpege
 ```
 
-ทดสอบ: เปิด `https://gdcdbzwhucqkxrjlpege.supabase.co/functions/v1/pos?action=ping` ต้องเห็น `"db":"connected"` และ `"build":"2026-12-10-sanea-golf"`
+ทดสอบ: เปิด `https://gdcdbzwhucqkxrjlpege.supabase.co/functions/v1/pos?action=ping` ต้องเห็น `"db":"connected"` และ `"build":"2026-12-10-sanea-deposit"`
 
-แก้ `src/utils/permissions.js` หรือ `src/utils/timePricing.js` แล้ว ให้คัดลอกไปให้ API ด้วยก่อน deploy:
+แก้ `src/utils/permissions.js`, `src/utils/timePricing.js` หรือ `src/utils/drinkDepositRules.js` แล้ว ให้คัดลอกไปให้ API ด้วยก่อน deploy:
 
 ```bash
 node scripts/sync-api-shared.mjs

@@ -15,6 +15,8 @@ export const PERM_GROUPS = [
     { key: 'pos.soldOut', th: 'สินค้าหมด' },
     { key: 'pos.qrClose', th: 'ปิด / เปิดรับออเดอร์ QR ลูกค้าสั่งเอง' },
     { key: 'pos.records', th: 'บันทึกการนับสต็อก' },
+    { key: 'pos.deposit', th: 'ฝาก / เบิกเครื่องดื่ม' },
+    { key: 'pos.depositExpired', th: 'เบิกขวดที่หมดอายุแล้ว / ลบรายการฝาก' },
     { key: 'pos.kiosk', th: 'เปิดหน้าลูกค้าสั่งเอง' }
   ] },
   { th: 'หลังบ้าน › ภาพรวม', items: [
@@ -29,6 +31,7 @@ export const PERM_GROUPS = [
   ] },
   { th: 'หลังบ้าน › หน้าร้าน', items: [
     { key: 'bo.tables', th: 'โต๊ะและราคา', path: '/admin/tables' },
+    { key: 'bo.deposit', th: 'ตั้งค่าฝากเครื่องดื่ม', path: '/admin/drink-deposit', adminOnly: true },
     { key: 'bo.banner', th: 'แบนเนอร์', path: '/admin/banner', adminOnly: true }
   ] },
   { th: 'หลังบ้าน › สต๊อก', items: [
@@ -64,10 +67,10 @@ export const permForPath = (pathname) => {
 
 // ค่าตั้งต้น = สิทธิ์ที่ใช้อยู่ก่อนมีหน้านี้ (ร้านไม่มีอะไรเปลี่ยนจนกว่าจะแก้เอง)
 const STAFF = ['pos.move', 'pos.summary', 'pos.soldOut', 'pos.records', 'pos.kiosk'];
-const CASHIER = [...STAFF, 'pos.cash', 'pos.qrClose', 'pos.closeDay', 'pos.taxInvoice', 'pos.editBill',
+const CASHIER = [...STAFF, 'pos.cash', 'pos.deposit', 'pos.qrClose', 'pos.closeDay', 'pos.taxInvoice', 'pos.editBill',
   'bo.dashboard', 'bo.menu', 'bo.categories', 'bo.promotions', 'bo.tables',
   'bo.menuStock', 'bo.stockCount', 'bo.waste', 'bo.receive'];
-const MANAGER = [...CASHIER.filter(k => k !== 'bo.menu' && k !== 'bo.categories'), 'pos.voidBill',
+const MANAGER = [...CASHIER.filter(k => k !== 'bo.menu' && k !== 'bo.categories'), 'pos.voidBill', 'pos.depositExpired',
   'bo.reports', 'bo.activity', 'bo.monthClose', 'bo.printers'];
 
 export const ADMIN_ROLE = 'admin';

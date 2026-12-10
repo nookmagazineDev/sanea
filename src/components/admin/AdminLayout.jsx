@@ -4,7 +4,7 @@ import { permForPath } from '../../utils/permissions';
 import {
   LayoutDashboard, UtensilsCrossed, Tag, LogOut, Store, Layers, FileSpreadsheet, Globe, Users, Settings,
   FlaskConical, BarChart2, Building2, Images, Receipt, Crown, Printer, LayoutGrid, ListChecks, Menu, X, History,
-  UserPlus, CalendarDays, ScanFace, ClipboardList, CalendarCheck, Trash2, PackageCheck, Boxes, KeyRound, ChefHat, FileChartColumn, ShieldCheck } from 'lucide-react';
+  UserPlus, CalendarDays, ScanFace, ClipboardList, CalendarCheck, Trash2, PackageCheck, Boxes, KeyRound, ChefHat, FileChartColumn, ShieldCheck, Wine } from 'lucide-react';
 import './Admin.css';
 
 // เมนูหลังบ้านจัดเป็นหมวด — ใครเห็นหน้าไหนกำหนดที่ หลังบ้าน › ตำแหน่งและสิทธิ์ (src/utils/permissions.js ผูกตาม path)
@@ -21,6 +21,7 @@ const NAV_GROUPS = [
   ] },
   { th: 'หน้าร้าน', en: 'Storefront', items: [
     { to: '/admin/tables', icon: LayoutGrid, th: 'โต๊ะและราคา', en: 'Tables & prices' },
+    { to: '/admin/drink-deposit', icon: Wine, th: 'ตั้งค่าฝากเครื่องดื่ม', en: 'Drink deposit', admin: true },
     { to: '/admin/banner', icon: Images, th: 'แบนเนอร์', en: 'Banner', admin: true }
   ] },
   { th: 'สต๊อก', en: 'Inventory', items: [

@@ -432,6 +432,57 @@ const printQueueTicket = async (printer, q, header, L = layout()) => {
   return note;
 };
 
+// ป้ายแปะขวด (ฝากเครื่องดื่ม) — ส่วนบนแปะคอขวด · ส่วนล่าง (ถ้าเปิด) = ใบรับฝากให้ลูกค้า ตัดแยก
+// d = { no, name, phone, liquor, amount, bottles, depositTh, expiryTh, timeTh, staff, footer, stub }
+const printDepositLabel = (printer, d, header, L = layout()) => {
+  const clean = (v) => String(v || '').trim();
+  const big = (text) => {   // ตัวสูง/กว้าง 2 เท่า — คอลัมน์เหลือครึ่งเดียว
+    printer.setTextSize(1, 1);
+    L.wrap(printable(clean(text)), Math.max(8, Math.floor(L.cols / 2))).forEach(l => printer.println(l));
+    printer.setTextSize(0, 0);
+    printer.setTextNormal();
+  };
+  const what = `${clean(d.liquor)}`;
+  const qty = `${clean(d.amount)} x ${Number(d.bottles) || 1} ขวด`;
+  printer.alignLeft();
+  printer.println(printable(L.leftRight(clean(header.name) || 'ร้าน', 'ฝากเครื่องดื่ม')));
+  printer.println(L.sep);
+  printer.alignCenter();
+  printer.setTextSize(3, 3);
+  printer.println(printable(clean(d.no)));
+  printer.setTextSize(0, 0);
+  printer.setTextNormal();
+  printer.alignLeft();
+  big(d.name);
+  if (clean(d.phone)) printer.println(printable(`โทร ${clean(d.phone)}`));
+  printer.println(L.sep);
+  printer.setTextDoubleHeight();
+  L.wrap(printable(what)).forEach(l => printer.println(l));
+  printer.println(printable(`ปริมาณ ${qty}`));
+  printer.setTextNormal();
+  printer.println(printable(L.leftRight('วันที่ฝาก', [clean(d.depositTh), clean(d.timeTh)].filter(Boolean).join(' '))));
+  printer.invert(true);
+  big(`หมดอายุ ${clean(d.expiryTh)}`);
+  printer.invert(false);
+  if (clean(d.staff)) printer.println(printable(`รับฝากโดย: ${clean(d.staff)}`));
+  L.wrap(printable(`นำป้ายนี้แจ้งพนักงานเพื่อเบิก${clean(d.footer) ? ` · ${clean(d.footer)}` : ''}`)).forEach(l => printer.println(l));
+  if (d.stub) {
+    printer.println('');
+    printer.alignCenter();
+    printer.println(printable('- - - - - ตัดตรงนี้ - - - - -'));
+    printer.println('');
+    printer.alignLeft();
+    printer.println(printable('ใบรับฝาก (สำหรับลูกค้า)'));
+    printer.println(printable(L.leftRight(clean(d.no), clean(d.name))));
+    L.wrap(printable(`${what} · ${qty}`)).forEach(l => printer.println(l));
+    printer.bold(true);
+    printer.setTextDoubleHeight();
+    printer.println(printable(`หมดอายุ ${clean(d.expiryTh)}`));
+    printer.setTextNormal();
+    printer.bold(false);
+  }
+};
+
 // บิลเปิดเวลา (เมนูคิดค่าบริการตามเวลา) — ให้ลูกค้าเก็บไว้ สแกน QR ดูเวลาที่ใช้ไปและค่าบริการตอนนี้
 // t = { menuName, tableNumber, startedMs, priceLines: [ข้อความ], qr: { image, url } }
 const printTimerTicket = async (printer, t, header, L = layout()) => {
@@ -558,6 +609,14 @@ export const printTicket = async ({ ip, orderData = {}, printerType = 'receipt' 
       const sent = await send(`Queue ticket ${orderData.queue.code}`);
       if (note && sent.success) sent.warning = [sent.warning, note].filter(Boolean).join(' · ');
       return sent;
+    }
+
+    // ป้ายแปะขวด (ฝากเครื่องดื่ม) — ไม่เปิดลิ้นชัก
+    if (printerType === 'deposit') {
+      if (!orderData.deposit) return { success: false, stage: 'format', error: 'ไม่มีข้อมูลป้ายฝากเครื่องดื่ม' };
+      printDepositLabel(printer, orderData.deposit, orderData.header || {}, L);
+      printer.cut();
+      return send(`Deposit label ${orderData.deposit.no || ''}`.trim());
     }
 
     // บิลเปิดเวลา — ออกเครื่องใบเสร็จ · ไม่เปิดลิ้นชัก (ยังไม่ได้รับเงิน)

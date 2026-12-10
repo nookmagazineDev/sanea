@@ -43,6 +43,7 @@ const MonthClose = lazy(() => import('./components/admin/backoffice/MonthClose')
 const StockWaste = lazy(() => import('./components/admin/backoffice/StockWaste'));
 const MenuStockPage = lazy(() => import('./components/admin/MenuStockPage'));
 const ManageBOM = lazy(() => import('./components/admin/ManageBOM'));
+const ManageDrinkDeposit = lazy(() => import('./components/admin/ManageDrinkDeposit'));
 const ReceiveGoods = lazy(() => import('./components/admin/backoffice/ReceiveGoods'));
 const OutstandingBills = lazy(() => import('./components/OutstandingBills'));
 const LiquorStorage = lazy(() => import('./components/LiquorStorage'));
@@ -2130,6 +2131,7 @@ function App() {
           <Route path="menu" element={<ManageMenu branchId={tablesBranch} branches={branches} userName={currentUser?.username || ''} />} />
           <Route path="categories" element={<ManageCategories />} />
           <Route path="tables" element={<ManageTables branchId={tablesBranch} branches={branches} />} />
+          <Route path="drink-deposit" element={isAdmin ? <ManageDrinkDeposit categories={allCategories.length > 0 ? allCategories : categories} /> : <Navigate to="/admin" replace />} />
           <Route path="users" element={isAdmin ? <ManageUsers rolesCfg={rolesCfg} onSaved={fetchStaticFromSheet} /> : <Navigate to="/admin" replace />} />
           <Route path="roles" element={isAdmin ? <ManageRoles rolesCfg={rolesCfg} users={users} onSaved={(cfg) => { setRolesCfg(normalizeRoles(cfg)); fetchStaticFromSheet(); }} /> : <Navigate to="/admin" replace />} />
           <Route path="activity" element={can('bo.activity') ? <ActivityLog branch={branchKey} /> : <Navigate to="/admin" replace />} />
