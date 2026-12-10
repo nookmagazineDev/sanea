@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2, Save, X, Users, Eye, EyeOff, ShieldCheck, ShieldOff, CheckCircle } from 'lucide-react';
 import { API_URL } from '../../utils/api';
 import { ALL_BRANCHES, branchLabel } from '../../utils/branches';
+import { normalizeRoles, roleIdOf } from '../../utils/permissions';
 
 const AVATAR_COLORS = ['#c8102e','#c8102e','#c8102e','#16a34a','#dc2626','#a50d25','#c8102e','#c8102e'];
 
@@ -16,13 +17,18 @@ const inp = {
 
 const EMPTY_USER = { id: '', username: '', pin: '', branch: '', canCheckout: true, isAdmin: false, isCashier: false };
 
-const isTrue = (v) => v === true || v === 'TRUE';
-const userRole = (u) => isTrue(u.isAdmin) ? 'admin' : (isTrue(u.isCashier) ? 'cashier' : 'staff');
-const ROLE_OPTIONS = [
-  { key: 'admin',   label: '👑 แอดมิน',     color: '#c8102e', bg: 'rgba(200, 16, 46, 0.18)', bd: 'rgba(200, 16, 46, 0.6)' },
-  { key: 'cashier', label: '💳 แคชเชียร์',   color: '#f07a8a', bg: 'rgba(240, 122, 138, 0.18)', bd: 'rgba(240, 122, 138, 0.6)' },
-  { key: 'staff',   label: 'พนักงานทั่วไป', color: '#454545', bg: 'rgba(90, 90, 90, 0.16)', bd: 'rgba(90, 90, 90, 0.55)' },
-];
+// ตำแหน่ง (หลังบ้าน › ตำแหน่งและสิทธิ์) — แอดมิน = ทุกเมนู · ตำแหน่งอื่นเห็นเมนูตามที่ติ๊กไว้
+const ROLE_COLORS = { admin: '#c8102e', manager: '#141414', cashier: '#0891b2', staff: '#5a5a5a' };
+const roleColor = (id) => ROLE_COLORS[id] || '#a50d25';
+const flagsFor = (rid) => ({ roleId: rid, isAdmin: rid === 'admin', isCashier: rid !== 'admin' && rid !== 'staff' });
+
+function RoleSelect({ roles, value, onChange }) {
+  return (
+    <select data-testid="user-role-select" style={{ ...inp, fontWeight: 700, color: roleColor(value) }} value={value} onChange={e => onChange(e.target.value)}>
+      {roles.map(r => <option key={r.id} value={r.id}>{r.id === 'admin' ? '👑 ' : ''}{r.name}</option>)}
+    </select>
+  );
+}
 
 // ช่องสาขา: ถ้าตั้งสาขาไว้ในหน้าตั้งค่าสาขาแล้ว ให้เลือกจากรายการ (กันพิมพ์รหัสผิดแล้วบิลไม่เข้าสาขา)
 // ยังไม่มีสาขาในระบบ → พิมพ์เองได้แบบเดิม
@@ -44,7 +50,10 @@ function BranchField({ branches, value, onChange, autoFocus }) {
   );
 }
 
-export default function ManageUsers() {
+export default function ManageUsers({ rolesCfg, onSaved }) {
+  const cfg = React.useMemo(() => normalizeRoles(rolesCfg || null), [rolesCfg]);
+  const userRole = (u) => (u.roleId && cfg.roles.some(r => r.id === u.roleId) ? u.roleId : roleIdOf(u, cfg));
+  const roleName = (rid) => (cfg.roles.find(r => r.id === rid) || {}).name || rid;
   const [users,     setUsers]     = useState([]);
   const [loading,   setLoading]   = useState(true);
   const [saving,    setSaving]    = useState(false);
@@ -90,7 +99,7 @@ export default function ManageUsers() {
   };
 
   const setUserRole = (id, role) => {
-    setUsers(prev => prev.map(u => u.id === id ? { ...u, isAdmin: role === 'admin', isCashier: role === 'cashier' } : u));
+    setUsers(prev => prev.map(u => u.id === id ? { ...u, ...flagsFor(role) } : u));
     markDirty();
   };
 
@@ -122,7 +131,8 @@ export default function ManageUsers() {
     }
     setSaving(true); setSaveMsg('');
     try {
-      const clean = users.map(({ isNew, hasPin, ...u }) => u);
+      // ส่งตำแหน่งของทุกคนไปด้วย — เซิร์ฟเวอร์ตั้งแอดมิน/แคชเชียร์ให้ตรง และจำว่าใครอยู่ตำแหน่งไหน
+      const clean = users.map(({ isNew, hasPin, ...u }) => ({ ...u, ...flagsFor(userRole(u)) }));
       const res = await fetch(API_URL, {
         method: 'POST', headers: { 'Content-Type': 'text/plain' },
         body: JSON.stringify({ action: 'saveUsers', users: clean }),
@@ -135,6 +145,7 @@ export default function ManageUsers() {
       if (raw) { const d = JSON.parse(raw); d.users = publicList; localStorage.setItem('gas_all_data', JSON.stringify(d)); }
       localStorage.setItem('cached_users', JSON.stringify(publicList));
       setEditId(null); setSaveMsg('✅ บันทึกสำเร็จ'); setDirty(false);
+      if (onSaved) onSaved();
       setTimeout(() => setSaveMsg(''), 3000);
     } catch (e) {
       setSaveMsg(`❌ บันทึกไม่สำเร็จ: ${e.message || e}`);
@@ -152,7 +163,7 @@ export default function ManageUsers() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '2rem' }}>
         <div>
           <h1 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <Users size={26} color="var(--accent-hover)" /> จัดการพนักงาน
+            <Users size={26} color="var(--accent-hover)" /> ผู้ใช้ระบบ POS
           </h1>
           <p style={{ margin: '0.3rem 0 0', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
             {users.length} คน &nbsp;•&nbsp; เพิ่ม ลบ และกำหนดสิทธิ์
@@ -164,7 +175,7 @@ export default function ManageUsers() {
               {saveMsg}
             </span>
           )}
-          <button onClick={handleAddUser} style={{ background: 'rgba(200, 16, 46, 0.15)', border: '1px solid rgba(200, 16, 46, 0.35)', borderRadius: 10, color: 'var(--text-main)', cursor: 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <button onClick={handleAddUser} style={{ background: 'rgba(200,16,46,0.15)', border: '1px solid rgba(200,16,46,0.35)', borderRadius: 10, color: 'var(--text-main)', cursor: 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <Plus size={18} /> เพิ่มพนักงาน
           </button>
           <button onClick={handleSave} disabled={saving || !dirty} style={{ background: dirty ? '#16a34a' : 'rgba(0,0,0,0.05)', border: `1px solid ${dirty ? 'rgba(34,197,94,0.5)' : 'rgba(0,0,0,0.1)'}`, borderRadius: 10, color: dirty ? 'white' : 'var(--text-muted)', cursor: saving || !dirty ? 'not-allowed' : 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem', transition: 'all 0.2s' }}>
@@ -234,19 +245,10 @@ export default function ManageUsers() {
                       </div>
                     </div>
                     <div>
-                      <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.78rem', marginBottom: 8 }}>ระดับสิทธิ์ (เข้าหลังบ้าน)</label>
-                      <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        {ROLE_OPTIONS.map(r => {
-                          const active = userRole(user) === r.key;
-                          return (
-                            <button key={r.key} onClick={() => setUserRole(user.id, r.key)} style={{ flex: 1, padding: '0.55rem 0.3rem', borderRadius: 8, border: '1.5px solid', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600, fontSize: '0.78rem', background: active ? r.bg : 'rgba(0,0,0,0.02)', borderColor: active ? r.bd : 'rgba(0,0,0,0.1)', color: active ? r.color : 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', whiteSpace: 'nowrap' }}>
-                              {r.label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.78rem', marginBottom: 8 }}>ตำแหน่ง (เห็นเมนูตาม หลังบ้าน › ตำแหน่งและสิทธิ์)</label>
+                      <RoleSelect roles={cfg.roles} value={userRole(user)} onChange={rid => setUserRole(user.id, rid)} />
                     </div>
-                    <button onClick={() => setEditId(null)} style={{ marginTop: 4, padding: '0.65rem', background: 'var(--accent)', border: 'none', borderRadius: 10, color: '#ffffff', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
+                    <button onClick={() => setEditId(null)} style={{ marginTop: 4, padding: '0.65rem', background: 'var(--accent)', border: 'none', borderRadius: 10, color: 'black', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
                       <CheckCircle size={16} /> เสร็จสิ้น
                     </button>
                   </div>
@@ -261,7 +263,7 @@ export default function ManageUsers() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 800, fontSize: '1rem', marginBottom: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
                         {user.username || <span style={{ color: 'var(--text-muted)' }}>ไม่มีชื่อ</span>}
-                        {(user.branch || user.id) && <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-main)', background: 'rgba(200, 16, 46, 0.15)', border: '1px solid rgba(200, 16, 46, 0.3)', borderRadius: 6, padding: '0.1rem 0.45rem' }}>🏠 {branchLabel(user.branch || user.id, branches)}</span>}
+                        {(user.branch || user.id) && <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-main)', background: 'rgba(200,16,46,0.15)', border: '1px solid rgba(200,16,46,0.3)', borderRadius: 6, padding: '0.1rem 0.45rem' }}>🏠 {branchLabel(user.branch || user.id, branches)}</span>}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                         {/* PIN mask */}
@@ -278,21 +280,14 @@ export default function ManageUsers() {
                         <span style={{ padding: '0.15rem 0.55rem', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: user.canCheckout !== false ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)', color: user.canCheckout !== false ? '#22c55e' : '#ef4444', border: `1px solid ${user.canCheckout !== false ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}`, display: 'flex', alignItems: 'center', gap: 3 }}>
                           {user.canCheckout !== false ? <><ShieldCheck size={10} /> ชำระเงินได้</> : <><ShieldOff size={10} /> ไม่มีสิทธิ์ชำระ</>}
                         </span>
-                        {userRole(user) === 'admin' && (
-                          <span style={{ padding: '0.15rem 0.55rem', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: 'rgba(200, 16, 46, 0.12)', color: '#c8102e', border: '1px solid rgba(200, 16, 46, 0.3)', display: 'flex', alignItems: 'center', gap: 3 }}>
-                            👑 แอดมิน
-                          </span>
-                        )}
-                        {userRole(user) === 'cashier' && (
-                          <span style={{ padding: '0.15rem 0.55rem', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: 'rgba(240, 122, 138, 0.12)', color: '#f07a8a', border: '1px solid rgba(240, 122, 138, 0.3)', display: 'flex', alignItems: 'center', gap: 3 }}>
-                            💳 แคชเชียร์
-                          </span>
-                        )}
+                        <span data-testid="user-role-badge" style={{ padding: '0.15rem 0.55rem', borderRadius: 20, fontSize: '0.72rem', fontWeight: 700, background: `${roleColor(userRole(user))}1f`, color: roleColor(userRole(user)), border: `1px solid ${roleColor(userRole(user))}4d`, display: 'flex', alignItems: 'center', gap: 3 }}>
+                          {userRole(user) === 'admin' ? '👑 ' : ''}{roleName(userRole(user))}
+                        </span>
                       </div>
                     </div>
                     {/* Actions */}
                     <div style={{ display: 'flex', gap: '0.4rem', flexShrink: 0 }}>
-                      <button onClick={() => setEditId(user.id)} title="แก้ไข" style={{ width: 36, height: 36, borderRadius: 8, border: '1px solid rgba(20, 20, 20, 0.3)', background: 'rgba(20, 20, 20, 0.1)', color: '#333333', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      <button onClick={() => setEditId(user.id)} title="แก้ไข" style={{ width: 36, height: 36, borderRadius: 8, border: '1px solid rgba(59,130,246,0.3)', background: 'rgba(59,130,246,0.1)', color: '#3b82f6', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                         <Edit2 size={16} />
                       </button>
                       <button onClick={() => handleDelete(user.id)} title="ลบ" style={{ width: 36, height: 36, borderRadius: 8, border: '1px solid rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.1)', color: '#ef4444', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -360,17 +355,8 @@ export default function ManageUsers() {
                 </div>
               </div>
               <div>
-                <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.78rem', marginBottom: 8 }}>ระดับสิทธิ์ (เข้าหลังบ้าน)</label>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  {ROLE_OPTIONS.map(r => {
-                    const active = userRole(form) === r.key;
-                    return (
-                      <button key={r.key} onClick={() => setForm(f => ({ ...f, isAdmin: r.key === 'admin', isCashier: r.key === 'cashier' }))} style={{ flex: 1, padding: '0.6rem 0.3rem', borderRadius: 8, border: '1.5px solid', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600, fontSize: '0.78rem', background: active ? r.bg : 'rgba(0,0,0,0.02)', borderColor: active ? r.bd : 'rgba(0,0,0,0.1)', color: active ? r.color : 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.3rem', whiteSpace: 'nowrap' }}>
-                        {r.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <label style={{ display: 'block', color: 'var(--text-muted)', fontSize: '0.78rem', marginBottom: 8 }}>ตำแหน่ง (เห็นเมนูตาม หลังบ้าน › ตำแหน่งและสิทธิ์)</label>
+                <RoleSelect roles={cfg.roles} value={userRole(form)} onChange={rid => setForm(f => ({ ...f, ...flagsFor(rid) }))} />
               </div>
             </div>
 

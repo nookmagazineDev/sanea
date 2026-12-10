@@ -71,10 +71,10 @@ const PrintServerDownload = ({ health }) => {
           <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
             <strong>มี Print Server เวอร์ชันใหม่ v{manifest.version}</strong> — เครื่องในร้านยังเป็น v{runningVersion || 'เก่า (ไม่ทราบเลข)'}<br />
-            วิธีอัปเดต: ดาวน์โหลดไฟล์ด้านล่าง → แตกไฟล์ทับโฟลเดอร์เดิม (<code>C:\Sanea-Print-Server</code> กด Replace)
-            → ดับเบิลคลิก <code>restart-print-server.bat</code> → กลับมากด “ตรวจสอบอีกครั้ง”
+            วิธีอัปเดต: ในโฟลเดอร์ <code>C:\Sanea-Print-Server</code> ดับเบิลคลิก <code>update-printer.bat</code> (ดาวน์โหลด แตกไฟล์ รีสตาร์ตให้เอง) → กลับมากด “ตรวจสอบอีกครั้ง”
             <div style={{ fontSize: '0.8rem', marginTop: '0.2rem', color: '#7a0a1c' }}>
-              เครื่องที่เคยติดตั้งด้วย Git ใช้ <code>update-printer.bat</code> เหมือนเดิมก็ได้
+              ยังไม่มี <code>update-printer.bat</code> (ติดตั้งจาก zip ก่อน v1.12.0): ดาวน์โหลดไฟล์ด้านล่าง → แตกไฟล์ทับโฟลเดอร์เดิม (กด Replace)
+              → ดับเบิลคลิก <code>restart-print-server.bat</code> ครั้งเดียว ครั้งต่อไปใช้ <code>update-printer.bat</code> ได้เลย
             </div>
           </div>
         </div>

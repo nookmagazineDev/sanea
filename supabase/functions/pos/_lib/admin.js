@@ -1,13 +1,15 @@
 // ── ข้อมูลหลังบ้าน: เมนู / หมวดหมู่ / โปรโมชั่น / ผู้ใช้ / เครื่องพิมพ์ / ส่วนลด / ตั้งค่า / รูปภาพ ──
 import { query, withTransaction, insertRows } from './db.js';
-import { toText, toBit, toJson, CATEGORY_SPEC } from './rows.js';
+import { env } from './env.js';
+import { Buffer } from 'node:buffer';
+import { toText, toBit, toJson, CATEGORY_SPEC, categoryStockMode } from './rows.js';
 import { nextIds } from './ids.js';
 import { clearBranchCache, branchForWrite, defaultBranchId } from './branch.js';
 import { getBranchTables } from './read.js';
-import { env } from './env.js';
-import { Buffer } from 'node:buffer';
+import { saveRoleAssignments } from './roles.js';
+import { normalizeTimePricing } from './shared/timePricing.js';
 
-const MENU_COLS = ['id','category','name','nameEn','description','descriptionEn','price','image','isActive','bundledItems','popupConfig','prices','categories','printerId','branches','memberOnly'];
+const MENU_COLS = ['id','category','name','nameEn','description','descriptionEn','price','image','isActive','bundledItems','popupConfig','prices','categories','printerId','branches','memberOnly','timePricing'];
 const CATEGORY_COLS = Object.keys(CATEGORY_SPEC);
 
 const menuValues = (item) => ([
@@ -19,7 +21,9 @@ const menuValues = (item) => ([
   // สาขาที่ขายเมนูนี้ — [] = ทุกสาขา
   JSON.stringify(Array.isArray(item.branches) ? item.branches.map(String).filter(Boolean) : []),
   // เฉพาะสมาชิก
-  item.memberOnly === true ? 1 : 0
+  item.memberOnly === true ? 1 : 0,
+  // คิดค่าบริการตามเวลา (ราคาทุก 15 นาที) — null = เมนูปกติ
+  (() => { const t = normalizeTimePricing(item.timePricing); return t ? JSON.stringify(t) : null; })()
 ]);
 
 // ค่าเริ่มต้นของแต่ละคอลัมน์ยกมาจากสคริปต์เดิมทั้งหมด
@@ -38,6 +42,7 @@ const categoryValues = (c) => {
   }
   out.push(c.hasDining !== false ? 1 : 0);
   out.push(['staff', 'customer'].includes(c.visibility) ? c.visibility : 'all');
+  out.push(categoryStockMode(c));
   return out;
 };
 
@@ -85,8 +90,14 @@ export const upsertMenu = async (data) => {
 };
 
 export const deleteMenu = async (data) => {
-  const res = await query('DELETE FROM dbo.Menu WHERE CAST(id AS NVARCHAR(60)) = @id', { id: String(data.id ?? '') });
-  return res.rowsAffected[0] > 0 ? { success: true } : { success: false, error: 'Not found' };
+  const id = String(data.id ?? '');
+  const res = await query('DELETE FROM dbo.Menu WHERE CAST(id AS NVARCHAR(60)) = @id', { id });
+  if (res.rowsAffected[0] === 0) return { success: false, error: 'Not found' };
+  // วัตถุดิบ "สต็อกของเมนู" ของเมนูนี้ (รหัสเดียวกัน) — ลบตามเมนู · ประวัติรับเข้า/ตัดออกยังอยู่ (มีชื่อในแถว)
+  try {
+    await query(`DELETE FROM dbo.Ingredients WHERE id = @id AND note = N'สต็อกของเมนู'`, { id });
+  } catch (err) { console.error('ลบสต็อกของเมนูไม่สำเร็จ:', err.message); }
+  return { success: true };
 };
 
 export const saveMenu = async (data) => {
@@ -143,16 +154,28 @@ export const deletePromotion = async (data) => {
 export const savePromotions = (data) => replaceAll('Promotions', PROMO_COLS, (data.promotions || []).map(promoValues));
 
 // ── ผู้ใช้ / เครื่องพิมพ์ / ส่วนลด ──
-export const saveUsers = (data) => replaceAll('Users',
-  ['id','username','pin','canCheckout','isAdmin','isCashier','branch'],
-  (data.users || []).map(u => ([
-    String(u.id ?? Date.now()), toText(u.username), toText(u.pin),
-    u.canCheckout !== false ? 1 : 0,
-    toBit(u.isAdmin) === 1 ? 1 : 0,
-    toBit(u.isCashier) === 1 ? 1 : 0,
-    toText(u.branch)
-  ]))
-);
+// roleId (หน้าผู้ใช้ระบบ POS รุ่นใหม่) = ตำแหน่ง → ตั้ง isAdmin/isCashier ให้ตรง (คำสั่งที่ยังใช้กติกาเดิมดูจากสองช่องนี้)
+//   แอดมิน = isAdmin · พนักงาน = ไม่ติ๊กทั้งคู่ · ตำแหน่งอื่น (ผู้จัดการ/แคชเชียร์/ที่เพิ่มเอง) = isCashier
+// หน้าเว็บรุ่นเก่าไม่ส่ง roleId → ใช้ isAdmin/isCashier ที่ส่งมาตามเดิม และไม่แตะการกำหนดตำแหน่ง
+export const saveUsers = async (data) => {
+  const users = (data.users || []).map(u => {
+    const rid = u && u.roleId ? String(u.roleId) : '';
+    if (!rid) return u;
+    return { ...u, id: String(u.id ?? Date.now()), isAdmin: rid === 'admin', isCashier: rid !== 'admin' && rid !== 'staff' };
+  });
+  const res = await replaceAll('Users',
+    ['id','username','pin','canCheckout','isAdmin','isCashier','branch'],
+    users.map(u => ([
+      String(u.id ?? Date.now()), toText(u.username), toText(u.pin),
+      u.canCheckout !== false ? 1 : 0,
+      toBit(u.isAdmin) === 1 ? 1 : 0,
+      toBit(u.isCashier) === 1 ? 1 : 0,
+      toText(u.branch)
+    ]))
+  );
+  if (users.some(u => u && u.roleId)) await saveRoleAssignments(users);
+  return res;
+};
 
 // ── สาขา ──
 // id ต้องไม่ซ้ำและไม่ว่าง — เป็นตัวผูกกับผู้ใช้/บิล/ของเสีย ถ้าหลุดจะหาข้อมูลเก่าของสาขาไม่เจอ
@@ -172,6 +195,15 @@ export const saveBranches = async (data) => {
     toText(b.phone), toText(b.address), toText(b.taxId), toText(b.receiptFooter),
     b.isActive === false ? 0 : 1
   ]);
+  // สาขาที่ (สรรพากร) = ตัวเลข 5 หลัก · ว่าง/00000 = สำนักงานใหญ่
+  const taxBranchOf = (v) => { const d = String(v || '').replace(/\D/g, ''); return d ? d.padStart(5, '0').slice(-5) : ''; };
+  try {
+    return await replaceAll('Branches', [...base, 'posId', 'taxBranch', 'legalName'],
+      list.map(b => [...baseRow(b), toText(b.posId), toText(taxBranchOf(b.taxBranch)), toText(b.legalName)]));
+  } catch { /* ยังไม่ได้รัน sql:init (ยังไม่มีคอลัมน์สาขาที่/ชื่อผู้ประกอบการ) → ลองแบบเดิม */ }
+  if (list.some(b => taxBranchOf(b.taxBranch) || String(b.legalName || '').trim())) {
+    return { success: false, error: 'ฐานข้อมูลยังไม่มีช่อง "สาขาที่ / ชื่อผู้ประกอบการ" — รัน update-api.bat (หรือ npm run sql:init) ก่อน แล้วบันทึกใหม่' };
+  }
   try {
     return await replaceAll('Branches', [...base, 'posId'], list.map(b => [...baseRow(b), toText(b.posId)]));
   } catch {
@@ -211,36 +243,78 @@ export const saveMenuBranch = async (data) => {
       return {
         menuId: String(r && r.menuId != null ? r.menuId : '').trim(),
         isAvailable: r && r.isAvailable === false ? 0 : null,
+        isSoldOut: r && r.isAvailable !== false && r.isSoldOut === true ? 1 : null,
         priceMap: Object.keys(priceMap).length ? JSON.stringify(priceMap) : null,
         printerId: toText(r && r.printerId)
       };
     })
-    .filter(r => r.menuId && (r.isAvailable === 0 || r.priceMap || r.printerId));
+    .filter(r => r.menuId && (r.isAvailable === 0 || r.isSoldOut === 1 || r.priceMap || r.printerId));
+  // คอลัมน์ isSoldOut เพิ่มทีหลัง (npm run sql:init) — ยังไม่มีแล้วมีเมนูตั้งสินค้าหมด → บอกให้อัปเดตก่อน ไม่บันทึกทิ้งเงียบๆ
+  const hasSoldOutCol = (await query(`SELECT COL_LENGTH('dbo.MenuBranch', 'isSoldOut') AS n`)).recordset[0]?.n != null;
+  if (!hasSoldOutCol && rows.some(r => r.isSoldOut === 1)) {
+    return { success: false, error: 'ฐานข้อมูลยังไม่รองรับ "สินค้าหมด" — รัน update-api.bat (Run as administrator) ก่อน' };
+  }
+  const cols = ['menuId','branchId','isAvailable','priceMap','printerId', ...(hasSoldOutCol ? ['isSoldOut'] : [])];
   await withTransaction(async (runner) => {
     await runner(`DELETE FROM dbo.MenuBranch WHERE branchId = @b`, { b: branchId });
-    await insertRows('MenuBranch', ['menuId','branchId','isAvailable','priceMap','printerId'],
-      rows.map(r => [r.menuId, branchId, r.isAvailable, r.priceMap, r.printerId]), runner);
+    await insertRows('MenuBranch', cols,
+      rows.map(r => [r.menuId, branchId, r.isAvailable, r.priceMap, r.printerId, ...(hasSoldOutCol ? [r.isSoldOut] : [])]), runner);
   });
   return { success: true, saved: rows.length, branchId };
+};
+
+// ── สินค้าหมด (หน้าขาย › เพิ่มเติม › สินค้าหมด) ── พนักงานหน้าร้านกดเองได้ ไม่ต้องเข้าหลังบ้าน
+// แก้เฉพาะ isSoldOut ของเมนูเดียวในสาขาตัวเอง — ราคา/ปริ้นเตอร์/"ไม่ขาย" ที่หลังบ้านตั้งไว้ไม่ถูกแตะ
+export const setMenuSoldOut = async (data) => {
+  const branchId = await branchForWrite(data);
+  if (!branchId) return { success: false, error: 'ยังไม่มีสาขาในระบบ — ตั้งค่าสาขาก่อน' };
+  const menuId = String(data && data.menuId != null ? data.menuId : '').trim();
+  if (!menuId) return { success: false, error: 'ไม่ระบุเมนู' };
+  const soldOut = !!(data && data.soldOut === true);
+  const hasCol = (await query(`SELECT COL_LENGTH('dbo.MenuBranch', 'isSoldOut') AS n`)).recordset[0]?.n != null;
+  if (!hasCol) return { success: false, error: 'ฐานข้อมูลยังไม่รองรับ "สินค้าหมด" — รัน update-api.bat (Run as administrator) ก่อน' };
+  const p = { m: menuId, b: branchId };
+  if (soldOut) {
+    const res = await query(`UPDATE dbo.MenuBranch SET isSoldOut = 1 WHERE menuId = @m AND branchId = @b`, p);
+    if (res.rowsAffected[0] === 0) {
+      await query(`INSERT INTO dbo.MenuBranch (menuId, branchId, isAvailable, priceMap, printerId, isSoldOut) VALUES (@m, @b, NULL, NULL, NULL, 1)`, p);
+    }
+  } else {
+    await query(`UPDATE dbo.MenuBranch SET isSoldOut = NULL WHERE menuId = @m AND branchId = @b`, p);
+    // แถวที่เหลือแต่ค่าว่าง (ไม่ได้ปรับอะไรแล้ว) → ลบทิ้ง ให้กลับไปใช้ตามเมนูกลาง
+    await query(`DELETE FROM dbo.MenuBranch WHERE menuId = @m AND branchId = @b AND isAvailable IS NULL AND isSoldOut IS NULL
+      AND (priceMap IS NULL OR priceMap = '') AND (printerId IS NULL OR printerId = '')`, p);
+  }
+  return { success: true, branchId, menuId, soldOut };
 };
 
 // printMode (รวมใบเดียว/แยกใบ) ต้องเก็บด้วย ไม่งั้นเครื่องที่ sync จะทับค่าที่ตั้งไว้
 // เขียนทับเฉพาะปริ้นเตอร์ของสาขาที่ส่งมา — สาขาอื่นไม่ถูกลบ
 // (หน้าเว็บรุ่นเก่าไม่ส่ง branchId → ถือเป็นสาขาหลัก รวมแถวเก่าที่ยังไม่มีสาขา)
+const cleanPrintStyle = (s) => {
+  const o = s && typeof s === 'object' ? s : {};
+  return { fontSize: ['large', 'xlarge'].includes(o.fontSize) ? o.fontSize : 'normal', subLarge: o.subLarge !== false, bold: !!o.bold,
+    font: o.font === 'printer' ? 'printer' : 'kanit' };
+};
 export const savePrinters = async (data) => {
   const branchId = await branchForWrite(data);
   const main = await defaultBranchId();
   const rows = (data.printers || []).map(p => ([
     toText(p.id), toText(p.name), toText(p.ip), toText(p.type), p.printMode || 'combined', branchId,
     // หมวดอาหารที่เครื่องนี้พิมพ์ ([] = ทุกหมวด)
-    JSON.stringify(Array.isArray(p.categories) ? p.categories.map(String) : [])
+    JSON.stringify(Array.isArray(p.categories) ? p.categories.map(String) : []),
+    // ขนาดตัวอักษรรายการอาหารของเครื่องนี้
+    JSON.stringify(cleanPrintStyle(p.printStyle))
   ]));
+  // ยังไม่ได้รัน sql:init (ไม่มีคอลัมน์ printStyle) = บันทึกแบบเดิม
+  const hasStyle = (await query(`SELECT COL_LENGTH('dbo.Printers', 'printStyle') AS n`)).recordset[0].n != null;
   await withTransaction(async (runner) => {
     await runner(
       `DELETE FROM dbo.Printers WHERE BranchId = @b OR (BranchId IS NULL AND @b = @main)`,
       { b: branchId || '', main: main || '' }
     );
-    await insertRows('Printers', ['id','name','ip','type','printMode','BranchId','categories'], rows, runner);
+    await insertRows('Printers', ['id','name','ip','type','printMode','BranchId','categories', ...(hasStyle ? ['printStyle'] : [])],
+      hasStyle ? rows : rows.map(r => r.slice(0, 7)), runner);
   });
   return { success: true, saved: rows.length, branchId };
 };

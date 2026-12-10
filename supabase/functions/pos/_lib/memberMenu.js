@@ -1,7 +1,9 @@
 // เมนูเฉพาะสมาชิก — ตั้งค่า (หลังบ้าน > เมนูสมาชิก) และโควตาต่อวันของสมาชิกแต่ละคน
 //   • จำการล็อกอินของลูกค้าได้กี่วัน (ส่งให้ระบบสมาชิกเป็นอายุ verifyToken)
 //   • จำกัดการสั่งเมนูสมาชิก: รวมทุกเมนู (totalLimit) และ/หรือแยกแต่ละเมนู (perMenu) — นับเป็นชิ้น รวมทุกสาขา
-//   • นับกันโควตาไว้ตั้งแต่ลูกค้าแจ้งโอน (held) · ปฏิเสธ/ยกเลิกบิล = คืนสิทธิ์ (released)
+//   • นับสิทธิ์เมื่อชำระเงินสำเร็จแล้วเท่านั้น (used) — หน้าลูกค้า: พนักงานยืนยันยอด/สลิปผ่าน · หน้าขาย: บันทึกบิล
+//     ระหว่างเปิดหน้า QR/แจ้งโอน แค่ตรวจว่าสิทธิ์ยังพอ (checkMemberMenu) ไม่กันไว้ — ลูกค้าปิดหน้าไปเฉย ๆ สิทธิ์ไม่ค้าง
+//   • ยกเลิก/Void บิล = คืนสิทธิ์ (released) · แถว held เก่า (ก่อนเปลี่ยนวิธีนับ) ไม่นับแล้ว
 import { query, withTransaction, lockKey } from './db.js';
 
 const KEY = 'member_menu_settings';
@@ -70,12 +72,12 @@ export const memberItemsOf = (items, menus) => {
   return out;
 };
 
-// ที่ใช้ไปแล้ววันนี้ (held + used) ไม่นับรายการของ ref นี้เอง (ส่งคำขอซ้ำ/แก้ตะกร้าแล้วส่งใหม่)
+// ที่ใช้ไปแล้ววันนี้ (เฉพาะที่ชำระเงินแล้ว = used) ไม่นับรายการของ ref นี้เอง (ส่งคำขอซ้ำ/แก้ตะกร้าแล้วส่งใหม่)
 // ตอนจดการใช้ (holdMemberMenu) ต่อคิวตามเลขสมาชิกไว้แล้ว จึงไม่ต้องล็อกช่วงข้อมูลในตาราง (เดิมล็อกทับสมาชิกคนอื่นจนติดกันเอง)
 async function usedToday(runner, memberId, day, exceptRef = '') {
   const rows = (await runner(
     `SELECT MenuId, SUM(Qty) AS qty FROM dbo.MemberMenuUsage
-      WHERE MemberId = @memberId AND UsageDay = @day AND [Status] IN ('held','used') AND OrderRef <> @ref GROUP BY MenuId`,
+      WHERE MemberId = @memberId AND UsageDay = @day AND [Status] = 'used' AND OrderRef <> @ref GROUP BY MenuId`,
     { memberId, day, ref: exceptRef })).recordset;
   const byMenu = {}; let total = 0;
   for (const r of rows) { byMenu[String(r.MenuId)] = Number(r.qty) || 0; total += Number(r.qty) || 0; }
@@ -144,9 +146,53 @@ export async function holdMemberMenu({ memberId, items, channel, branchId, ref, 
     throw err;
   }
 }
-export async function markMemberMenuUsed(ref, orderNumber) {
-  try { await query(`UPDATE dbo.MemberMenuUsage SET [Status] = 'used', OrderNumber = @no WHERE OrderRef = @ref AND [Status] = 'held'`, { ref, no: orderNumber || null }); }
-  catch { /* ยังไม่มีตาราง */ }
+// ตรวจอย่างเดียว ไม่จด — หน้าลูกค้าตอนเปิดหน้า QR/แจ้งโอน: เกินสิทธิ์ = ปฏิเสธก่อนลูกค้าโอน
+// (สมาชิกคนเดียวเปิดชำระพร้อมกันหลายเครื่อง แล้วโอนครบทุกเครื่อง อาจเกินได้ — ตอนนั้นรับเงินแล้ว จึงจดตามจริง ไม่ปฏิเสธ)
+export async function checkMemberMenu({ memberId, items, channel, ref = '' }) {
+  if (!/^MB-\d{7}$/.test(String(memberId || ''))) return { success: true, skipped: true };
+  const settings = await getMemberMenuSettings();
+  const menus = await memberOnlyMenus();
+  const wanted = memberItemsOf(items, menus);
+  if (!wanted.size) return { success: true, skipped: true };
+  try {
+    const used = await usedToday(query, memberId, businessDay(settings), ref);
+    const problem = problemOf(settings, used, wanted, channel);
+    return problem ? { success: false, memberQuota: true, error: problem } : { success: true };
+  } catch (err) {
+    if (/Invalid object name/i.test(String(err && err.message))) return { success: true, skipped: true };
+    throw err;
+  }
+}
+// แก้ไขบิลลบ/ลดเมนูสมาชิก → คืนสิทธิ์ตามจำนวนที่ลด (removed = [{ name, qty, opts[] }] จากรายการที่ลดในบิล)
+//   ชื่อในบิล = ชื่อเมนู (แถวหลัก) · ตัวเลือกอยู่แถว "↳ ก, ข" (เมนูสมาชิกที่เป็นตัวเลือกนับตามจำนวนของแถวหลัก เหมือนตอนนับ)
+export async function reduceMemberMenu(orderNumber, removed) {
+  if (!orderNumber || !Array.isArray(removed) || !removed.length) return { success: true, changed: 0 };
+  try {
+    const menus = await memberOnlyMenus();
+    const idOf = new Map(menus.map(m => [m.name, m.id]));
+    const less = new Map();
+    const add = (name, q) => { const id = idOf.get(String(name || '').trim()); if (id && q > 0) less.set(id, (less.get(id) || 0) + q); };
+    for (const r of removed) {
+      const q = Number(r && r.qty) || 0;
+      add(r && r.name, q);
+      for (const o of (r && r.opts) || []) String(o || '').replace(/^↳\s*/, '').split(', ').forEach(n => add(n, q));
+    }
+    if (!less.size) return { success: true, changed: 0 };
+    const rows = (await query(`SELECT RowId, MenuId, Qty FROM dbo.MemberMenuUsage WHERE OrderNumber = @n AND [Status] = 'used' ORDER BY RowId DESC`, { n: String(orderNumber) })).recordset;
+    let changed = 0;
+    for (const r of rows) {
+      const take = Math.min(less.get(String(r.MenuId)) || 0, Number(r.Qty) || 0);
+      if (!take) continue;
+      less.set(String(r.MenuId), less.get(String(r.MenuId)) - take);
+      if (take >= Number(r.Qty)) await query(`UPDATE dbo.MemberMenuUsage SET [Status] = 'released' WHERE RowId = @id`, { id: r.RowId });
+      else await query(`UPDATE dbo.MemberMenuUsage SET Qty = Qty - @q WHERE RowId = @id`, { id: r.RowId, q: take });
+      changed += take;
+    }
+    return { success: true, changed };
+  } catch (err) {
+    console.error('[memberMenu] reduce', err && err.message);
+    return { success: false };
+  }
 }
 export async function releaseMemberMenu(refOrNumber) {
   if (!refOrNumber) return;
@@ -170,8 +216,8 @@ export async function memberMenuToday() {
   try { menus = (await query(`SELECT id, name, price FROM dbo.Menu WHERE memberOnly = 1 ORDER BY Seq`)).recordset.map(r => ({ id: String(r.id), name: r.name, price: Number(r.price) || 0 })); } catch { /* */ }
   let rows = [];
   try {
-    rows = (await query(`SELECT MemberId, MenuId, MenuName, Qty, Channel, BranchId, OrderRef, OrderNumber, [Status], to_char(CreatedAt + interval '7 hours', 'YYYY-MM-DD HH24:MI:SS') AS at
-      FROM dbo.MemberMenuUsage WHERE UsageDay = @day ORDER BY RowId DESC LIMIT 500`, { day })).recordset;
+    rows = (await query(`SELECT TOP (500) MemberId, MenuId, MenuName, Qty, Channel, BranchId, OrderRef, OrderNumber, [Status], to_char(CreatedAt + interval '7 hours', 'YYYY-MM-DD HH24:MI:SS') AS at
+      FROM dbo.MemberMenuUsage WHERE UsageDay = @day ORDER BY RowId DESC`, { day })).recordset;
   } catch { /* ยังไม่มีตาราง */ }
   return { success: true, settings, day, menus, rows };
 }

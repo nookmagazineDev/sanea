@@ -170,11 +170,11 @@ const TableOrderView = ({
                     fontSize: '0.85rem',
                     fontWeight: '700',
                     color: '#f5b5bf',
-                    background: 'rgba(200, 16, 46, 0.25)',
+                    background: 'rgba(245,158,11,0.25)',
                     padding: '2px 10px',
                     borderRadius: '12px',
                     cursor: 'pointer',
-                    border: '1px solid rgba(200, 16, 46, 0.5)'
+                    border: '1px solid rgba(245,158,11,0.5)'
                   }}
                 >
                   ({currentCount} {lang === 'th' ? 'ท่าน' : 'pax'})
@@ -186,8 +186,8 @@ const TableOrderView = ({
                 onClick={() => openAction('move')}
                 disabled={rowsOfTable.length === 0}
                 style={{
-                  background: 'rgba(240, 122, 138, 0.2)',
-                  border: '1px solid rgba(240, 122, 138, 0.4)',
+                  background: 'rgba(56,189,248,0.2)',
+                  border: '1px solid rgba(56,189,248,0.4)',
                   borderRadius: '6px',
                   color: '#f07a8a',
                   padding: '3px 10px',
@@ -363,7 +363,7 @@ const TableOrderView = ({
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: '0.75rem',
-                  boxShadow: isSelected ? '0 4px 12px rgba(200, 16, 46, 0.15)' : '0 2px 6px rgba(0,0,0,0.03)',
+                  boxShadow: isSelected ? '0 4px 12px rgba(234,88,12,0.15)' : '0 2px 6px rgba(0,0,0,0.03)',
                   transition: 'all 0.15s ease'
                 }}>
                   <input

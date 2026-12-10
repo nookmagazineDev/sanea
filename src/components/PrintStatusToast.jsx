@@ -90,7 +90,7 @@ const PrintStatusToast = () => {
         return (
           <div key={job.id} style={{
             pointerEvents: 'auto', background: style.bg, border: `1px solid ${style.border}`,
-            borderRadius: 12, padding: '0.65rem 0.8rem', boxShadow: '0 6px 20px rgba(20, 20, 20, 0.15)',
+            borderRadius: 12, padding: '0.65rem 0.8rem', boxShadow: '0 6px 20px rgba(20,20,20,0.15)',
             fontFamily: 'inherit'
           }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>

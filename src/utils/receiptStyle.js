@@ -64,3 +64,15 @@ export const logoHtml = (h) => {
   const pct = Math.min(100, Math.round((Number(h.logoWidth) || 240) / dots * 1000) / 10);
   return `<div class="c" style="margin-bottom:4px"><img src="${h.logo}" alt="" style="width:${pct}%;max-width:100%;image-rendering:pixelated"></div>`;
 };
+
+// สถานประกอบการตาม ภ.พ.20 บนใบกำกับภาษีอย่างย่อ: ว่าง / 00000 = สำนักงานใหญ่ · อื่น ๆ = สาขาที่ 00001
+// เลขผู้เสียภาษี 13 หลัก → 0-0000-00000-00-0 (แบบเดียวกับใบกำกับภาษีเต็มรูปใน print-ticket.js) · ไม่ครบ 13 หลักแสดงตามที่กรอก
+export const fmtTaxId = (id) => {
+  const d = String(id || '').replace(/\D/g, '');
+  return d.length === 13 ? `${d[0]}-${d.slice(1, 5)}-${d.slice(5, 10)}-${d.slice(10, 12)}-${d[12]}` : String(id || '');
+};
+
+export const taxBranchText = (v) => {
+  const d = String(v ?? '').replace(/\D/g, '');
+  return !d || /^0+$/.test(d) ? 'สำนักงานใหญ่' : `สาขาที่ ${d.padStart(5, '0').slice(-5)}`;
+};

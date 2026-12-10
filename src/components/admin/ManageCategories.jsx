@@ -3,6 +3,12 @@ import { Plus, Edit2, Trash2, Save, X, GripVertical } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
 import { API_URL, nextItemId } from '../../utils/api';
 import { VISIBILITY_OPTIONS } from '../../utils/categoryVisibility';
+import { stockModeOf, STOCK_MODE_BOM, STOCK_MODE_MENU } from '../../utils/stockMode';
+
+const STOCK_MODE_OPTIONS = [
+  { value: STOCK_MODE_BOM, label: '🍳 อาหาร — ตัดวัตถุดิบตามสูตร (BOM)', labelEn: 'Food — deduct ingredients by recipe (BOM)' },
+  { value: STOCK_MODE_MENU, label: '🍺 เครื่องดื่ม — นับที่ตัวเมนู ขาย 1 ตัด 1', labelEn: 'Drinks — count the item itself' }
+];
 
 const ManageCategories = () => {
   const { lang } = useOutletContext();
@@ -137,6 +143,7 @@ const ManageCategories = () => {
       icon: '📌',
       isActive: true,
       visibility: 'all',
+      stockMode: STOCK_MODE_BOM,
       hasPopup1: false, popup1Category: '', popup1Items: [], popup1ItemsMax: {}, popup1Min: 0, popup1Max: 0, popup1Free: false,
       hasPopup2: false, popup2Category: '', popup2Items: [], popup2ItemsMax: {}, popup2Min: 0, popup2Max: 0, popup2Free: false,
       hasPopup3: false, popup3Category: '', popup3Items: [], popup3ItemsMax: {}, popup3Min: 0, popup3Max: 0, popup3Free: false,
@@ -277,6 +284,11 @@ const ManageCategories = () => {
                       }}>
                         {item.isActive !== false ? (lang === 'th' ? 'เปิดแสดง' : 'Active') : (lang === 'th' ? 'ซ่อน' : 'Hidden')}
                       </span>
+                      <div style={{ marginTop: 4, fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+                        {stockModeOf(item) === STOCK_MODE_MENU
+                          ? (lang === 'th' ? '🍺 สต็อกนับที่ตัวเมนู' : 'Item stock')
+                          : (lang === 'th' ? '🍳 สต็อกตามสูตร (BOM)' : 'Recipe stock (BOM)')}
+                      </div>
                       {item.isActive !== false && item.visibility && item.visibility !== 'all' && (
                         <div style={{ marginTop: 4, fontSize: '0.78rem', fontWeight: 600, color: item.visibility === 'staff' ? '#141414' : '#a50d25' }}>
                           {item.visibility === 'staff' ? (lang === 'th' ? '👤 เฉพาะพนักงาน' : 'Staff only') : (lang === 'th' ? '📱 เฉพาะลูกค้า' : 'Customers only')}
@@ -362,7 +374,7 @@ const ManageCategories = () => {
                     return (
                       <button type="button" key={opt.value} onClick={() => setEditingItem({ ...editingItem, visibility: opt.value })}
                         style={{ padding: '0.45rem 0.85rem', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.85rem', fontWeight: on ? 700 : 500,
-                          border: `1.5px solid ${on ? 'var(--accent)' : 'rgba(0,0,0,0.15)'}`, background: on ? 'rgba(200, 16, 46, 0.15)' : '#fff', color: 'var(--text-main)' }}>
+                          border: `1.5px solid ${on ? 'var(--accent)' : 'rgba(0,0,0,0.15)'}`, background: on ? 'rgba(200,16,46,0.15)' : '#fff', color: 'var(--text-main)' }}>
                         {lang === 'th' ? opt.label : opt.labelEn}
                       </button>
                     );
@@ -375,7 +387,28 @@ const ManageCategories = () => {
                 </div>
               </div>
 
-              <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '1rem', background: 'rgba(200, 16, 46, 0.06)', border: '1px solid rgba(200, 16, 46, 0.2)', borderRadius: '8px', padding: '0.85rem', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+              <div className="admin-form-group">
+                <label>{lang === 'th' ? 'วิธีนับสต็อกของเมนูในหมวดนี้' : 'Stock counting for items in this category'}</label>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {STOCK_MODE_OPTIONS.map(opt => {
+                    const on = stockModeOf(editingItem) === opt.value;
+                    return (
+                      <button type="button" key={opt.value} onClick={() => setEditingItem({ ...editingItem, stockMode: opt.value })}
+                        style={{ padding: '0.45rem 0.85rem', borderRadius: 999, cursor: 'pointer', fontFamily: 'inherit', fontSize: '0.85rem', fontWeight: on ? 700 : 500,
+                          border: `1.5px solid ${on ? 'var(--accent)' : 'rgba(0,0,0,0.15)'}`, background: on ? 'rgba(200, 16, 46, 0.12)' : '#fff', color: 'var(--text-main)' }}>
+                        {lang === 'th' ? opt.label : opt.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ marginTop: '0.4rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  {lang === 'th'
+                    ? 'อาหาร = ตั้งสูตรที่ สต๊อก › สูตรอาหาร (BOM) · เครื่องดื่ม = ตั้งยอดที่ สต๊อก › ตั้ง / ปรับสต็อกเครื่องดื่ม (หรือในหน้าแก้เมนู)'
+                    : 'Food = set recipes under Inventory › Recipes (BOM) · Drinks = set counts under Inventory › Drink stock'}
+                </div>
+              </div>
+
+              <div style={{ marginTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '1rem', background: 'rgba(249,115,22,0.06)', border: '1px solid rgba(249,115,22,0.2)', borderRadius: '8px', padding: '0.85rem', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
                 ℹ️ {lang === 'th'
                   ? 'การตั้งค่าตัวเลือกตอนสั่ง (Popup) ย้ายไปอยู่ที่หน้า "จัดการเมนู" แล้ว — ตั้งค่าได้รายเมนูในส่วน "ตัวเลือกตอนสั่ง (Popup)"'
                   : 'Order option (popup) settings have moved to the "Manage Menu" page — configure them per item under "Order Options (Popups)".'}

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { Images, Save, Upload, ArrowUp, ArrowDown, Trash2, ToggleLeft, ToggleRight, CheckCircle2, AlertTriangle, Link as LinkIcon } from 'lucide-react';
 import { API_URL } from '../../utils/api';
-import Wordmark from '../Wordmark';
 import { BANNER_RATIO, resolveBanner, hasPromoSlides, safeUrl } from '../../utils/banner';
 import KioskBanner from '../KioskBanner';
 
@@ -181,16 +180,12 @@ const ManageBanner = ({ categories = [] }) => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
               {cfg.slides.map((s, i) => {
                 const isLogo = s.kind === 'logo';
-                const title = isLogo ? (th ? 'ชื่อร้าน' : 'Shop name') : (s.name || (th ? `รูปแบนเนอร์ ${i + 1}` : `Banner ${i + 1}`));
+                const title = isLogo ? (th ? 'โลโก้ร้าน' : 'Shop logo') : (s.name || (th ? `รูปแบนเนอร์ ${i + 1}` : `Banner ${i + 1}`));
                 return (
                   <div key={s.id} style={{ border: '1px solid var(--border-color, rgba(0,0,0,0.12))', borderRadius: 12, padding: '0.6rem', opacity: s.on ? 1 : 0.55, background: '#ffffff' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', flexWrap: 'wrap' }}>
                       <div style={{ width: 110, aspectRatio: BANNER_RATIO, borderRadius: 8, overflow: 'hidden', border: '1px solid rgba(0,0,0,0.1)', background: '#ffffff', flexShrink: 0 }}>
-                        {isLogo ? (
-                          <div style={{ width: '100%', height: '100%', background: '#141414', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Wordmark variant="dark" size={16} /></div>
-                        ) : (
-                          <img src={s.url} alt="" style={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }} />
-                        )}
+                        <img src={s.url} alt="" style={{ display: 'block', width: '100%', height: '100%', objectFit: isLogo ? 'contain' : 'cover' }} />
                       </div>
                       <div style={{ flex: '1 1 140px', minWidth: 0 }}>
                         {isLogo ? (

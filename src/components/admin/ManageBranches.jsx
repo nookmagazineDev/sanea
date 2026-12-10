@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, Save, X, Building2, Trash2, Users, AlertTriangle } from 'lucide-react';
 import { API_URL } from '../../utils/api';
+import BranchAliases from './BranchAliases';
 
 const inp = {
   width: '100%', padding: '0.65rem 0.85rem',
@@ -10,7 +11,7 @@ const inp = {
 };
 const lbl = { display: 'block', color: 'var(--text-muted)', fontSize: '0.78rem', marginBottom: 5 };
 
-const EMPTY_BRANCH = { id: '', name: '', billPrefix: '', phone: '', address: '', taxId: '', receiptFooter: '', posId: '', isActive: true };
+const EMPTY_BRANCH = { id: '', name: '', billPrefix: '', phone: '', address: '', taxId: '', receiptFooter: '', posId: '', taxBranch: '', legalName: '', isActive: true };
 
 // รหัสสาขาใช้ผูกกับผู้ใช้/บิล/ของเสีย — ให้เป็นตัวอักษร ตัวเลข ขีด หรือขีดล่าง ไม่มีช่องว่าง
 const cleanCode = (v) => String(v || '').trim().replace(/\s+/g, '').replace(/[^0-9A-Za-zก-๙_-]/g, '');
@@ -135,7 +136,7 @@ export default function ManageBranches() {
               {saveMsg}
             </span>
           )}
-          <button onClick={() => openAdd()} style={{ background: 'rgba(200, 16, 46, 0.15)', border: '1px solid rgba(200, 16, 46, 0.35)', borderRadius: 10, color: 'var(--text-main)', cursor: 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <button onClick={() => openAdd()} style={{ background: 'rgba(200,16,46,0.15)', border: '1px solid rgba(200,16,46,0.35)', borderRadius: 10, color: 'var(--text-main)', cursor: 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <Plus size={18} /> เพิ่มสาขา
           </button>
           <button onClick={handleSave} disabled={saving || !dirty} style={{ background: dirty ? '#16a34a' : 'rgba(0,0,0,0.05)', border: `1px solid ${dirty ? 'rgba(34,197,94,0.5)' : 'rgba(0,0,0,0.1)'}`, borderRadius: 10, color: dirty ? 'white' : 'var(--text-muted)', cursor: saving || !dirty ? 'not-allowed' : 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -178,7 +179,7 @@ export default function ManageBranches() {
                       รหัส <code>{b.id}</code> · <Users size={12} /> {userCount(b.id)} คน
                     </div>
                     {String(b.id) === String(mainId) ? (
-                      <div style={{ marginTop: 6, fontSize: '0.72rem', fontWeight: 800, color: '#8e0b20', background: 'rgba(200, 16, 46, 0.15)', border: '1px solid rgba(200, 16, 46, 0.35)', borderRadius: 6, padding: '0.15rem 0.5rem', display: 'inline-block' }}>
+                      <div style={{ marginTop: 6, fontSize: '0.72rem', fontWeight: 800, color: '#8e0b20', background: 'rgba(200,16,46,0.15)', border: '1px solid rgba(200,16,46,0.35)', borderRadius: 6, padding: '0.15rem 0.5rem', display: 'inline-block' }}>
                         ⭐ สาขาหลัก
                       </div>
                     ) : active && (
@@ -208,7 +209,7 @@ export default function ManageBranches() {
                   </div>
                 </div>
                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '-0.4rem' }}>
-                  บิลถัดไปจะเป็น <code>{cleanPrefix(b.billPrefix || b.id) || 'POS'}-#001</code> (เลขนับต่อจากของเดิม)
+                  รูปแบบเลขบิล <code>{cleanPrefix(b.billPrefix || b.id) || 'POS'}-ปีเดือนวัน-#001</code> (เช่น {cleanPrefix(b.billPrefix || b.id) || 'POS'}-261203-#001 · เริ่ม #001 ใหม่ทุกวัน)
                 </div>
                 <div>
                   <label style={lbl}>เบอร์โทร</label>
@@ -232,8 +233,21 @@ export default function ManageBranches() {
                   <label style={lbl}>เลขรหัสประจำเครื่อง POS (POS ID ที่สรรพากรออกให้)</label>
                   <input style={inp} value={b.posId || ''} onChange={e => update(b.id, 'posId', e.target.value.trim())} placeholder="เช่น E0123456789012" />
                 </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+                  <div>
+                    <label style={lbl}>สถานประกอบการ (ตาม ภ.พ.20)</label>
+                    <input style={inp} inputMode="numeric" value={b.taxBranch || ''} onChange={e => update(b.id, 'taxBranch', e.target.value.replace(/\D/g, '').slice(0, 5))} placeholder="ว่าง = สำนักงานใหญ่ · สาขา เช่น 00001" />
+                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                      พิมพ์บนใบว่า: <b>{/^0*$/.test(String(b.taxBranch || '')) ? 'สำนักงานใหญ่' : `สาขาที่ ${String(b.taxBranch).padStart(5, '0')}`}</b>
+                    </div>
+                  </div>
+                  <div>
+                    <label style={lbl}>ชื่อผู้ประกอบการ (ถ้าต่างจากชื่อร้าน)</label>
+                    <input style={inp} value={b.legalName || ''} onChange={e => update(b.id, 'legalName', e.target.value)} placeholder="เช่น บริษัท เสน่ห์ ฟู้ด จำกัด" />
+                  </div>
+                </div>
                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '-0.4rem' }}>
-                  ใส่เลขผู้เสียภาษีแล้ว ใบเสร็จจะพิมพ์เป็น "ใบกำกับภาษีอย่างย่อ / TAX INV (ABB)" พร้อม POS ID และยอดแยก VAT
+                  ใส่เลขผู้เสียภาษีแล้ว ใบเสร็จจะพิมพ์เป็น "ใบกำกับภาษีอย่างย่อ" พร้อมสถานประกอบการ POS ID และยอดแยก VAT · ใบแจ้งยอดไม่พิมพ์ข้อมูลภาษี
                 </div>
                 {String(b.taxId || '').trim() && !String(b.posId || '').trim() && (
                   <div style={{ fontSize: '0.75rem', color: '#8e0b20', marginTop: '-0.4rem' }}>
@@ -248,6 +262,8 @@ export default function ManageBranches() {
           })}
         </div>
       )}
+
+      <BranchAliases branches={branches} />
 
       {showAdd && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }} onClick={() => setShowAdd(false)}>

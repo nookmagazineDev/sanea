@@ -6,6 +6,8 @@ import { toText, toNum } from './rows.js';
 import { deductStock } from './stock.js';
 import { branchForWrite, requestedBranch, branchFilter } from './branch.js';
 import { billPayload, queueBill, sendBillNow, flushCrmQueue } from './crm.js';
+import { logActivity, staffOf } from './activity.js';
+import { moveTableTimers } from './timed.js';
 
 const ORDER_INSERT_COLS = ['Timestamp','OrderNumber','CustomerName','Address','ItemDetail','DiningOption','Price','TotalAmount','Status','OrderStartTime','CompletionTime','RecordedBy','Quantity','TsLocal','BranchId'];
 const PAYMENT_COLS = ['timestamp','orderNumber','tableNo','paymentMethod','grandTotal','staff','shiftId','splitDetail','BranchId'];
@@ -19,7 +21,7 @@ export function itemOptionText(item) {
   if (item.spice && item.spice.name) parts.push('ความเผ็ด: ' + item.spice.name);
   if (item.allPopups && item.allPopups.length > 0) item.allPopups.forEach(p => parts.push(p.name));
   if (item.promo && item.promo.id !== 'none' && item.promo.name) parts.push(item.promo.name);
-  if (item.fromPopupOf) parts.push('พ่วงกับ ' + item.fromPopupOf);
+  // ไม่ใส่ "พ่วงกับ <เมนูหลัก>" — ชื่อเมนูหลักขึ้นซ้ำในใบครัว ครัวเข้าใจว่าสั่งสองจาน
   if (item.note && String(item.note).trim()) parts.push('📝 ' + String(item.note).trim());
   return parts.join(', ');
 }
@@ -31,8 +33,15 @@ export function itemOptionText(item) {
 const lockBill = (runner, prefix) => lockKey(runner, 'bill:' + prefix);
 
 // ฐานข้อมูลที่ยังไม่ได้รัน sql:init ไม่มีตาราง BillCounters → ใช้วิธีเดิม (อ่านเลขสูงสุดจากบิล)
-// Supabase: ตาราง BillCounters สร้างไว้แล้วตั้งแต่แรก
-async function hasBillCounters() { return true; }
+let countersReady = false;
+async function hasBillCounters(runner) {
+  if (countersReady) return true;
+  try {
+    const res = await runner(`SELECT OBJECT_ID('dbo.BillCounters', 'U') AS id`);
+    countersReady = !!(res.recordset[0] && res.recordset[0].id);
+  } catch { /* ถือว่ายังไม่มี */ }
+  return countersReady;
+}
 
 // เลขสูงสุดที่มีอยู่ในบิลเดิมของคำนำหน้านี้ (ใช้ครั้งแรกตอนยังไม่มีตัวนับ / ฐานข้อมูลยังไม่มีตาราง)
 async function maxBillNumber(runner, prefix) {
@@ -48,11 +57,11 @@ async function maxBillNumber(runner, prefix) {
 
 const formatBill = (prefix, n) => `${prefix}-#${String(n).padStart(3, '0')}`;
 
-// เลขบิลถัดไป (เช่น A-#007) — ต้องเรียกหลัง lockBill(runner, prefix) ในทรานแซกชันเดียวกัน
+// เลขบิลถัดไป (เช่น A-261203-#007 — prefix รวมวันที่แล้ว) — ต้องเรียกหลัง lockBill(runner, prefix) ในทรานแซกชันเดียวกัน
 async function nextOrderNumber(runner, prefix) {
   if (!(await hasBillCounters(runner))) return formatBill(prefix, (await maxBillNumber(runner, prefix)) + 1);
   const up = await runner(
-    `UPDATE dbo.BillCounters SET LastNo = LastNo + 1, UpdatedAt = SYSUTCDATETIME() WHERE Prefix = @p RETURNING LastNo AS n`, { p: prefix });
+    `UPDATE dbo.BillCounters SET LastNo = LastNo + 1, UpdatedAt = SYSUTCDATETIME() OUTPUT inserted.LastNo AS n WHERE Prefix = @p`, { p: prefix });
   if (up.recordset.length) return formatBill(prefix, up.recordset[0].n);
   const n = (await maxBillNumber(runner, prefix)) + 1;
   await runner(`INSERT INTO dbo.BillCounters (Prefix, LastNo) VALUES (@p, @n)`, { p: prefix, n });
@@ -69,44 +78,141 @@ async function bumpCounter(runner, prefix, n) {
 // ตัวนำหน้าเลขบิลของสาขา (หลังบ้าน > สาขา) — ไม่ได้ตั้งใช้รหัสสาขา ตรงกับ branchPrefix() ฝั่งหน้าเว็บ
 // เลขบิล = เลขที่ใบกำกับภาษีอย่างย่อ ต้องเรียงต่อเนื่องชุดเดียวต่อสาขา ทั้งบิลหน้าร้านและบิลที่ลูกค้าสแกน QR
 const cleanPrefix = (v) => String(v || '').trim().toUpperCase().replace(/\s+/g, '').replace(/[^0-9A-Zก-๙]/g, '');
+// เลขบิลเริ่ม #001 ใหม่ทุกวัน (ตามวันที่เวลาไทย) — ใส่วันที่ (ปีเดือนวัน ค.ศ.) ไว้ในเลข เช่น A-261203-#001
+// เลขจึงไม่ซ้ำข้ามวัน (ยังใช้เป็นเลขที่ใบกำกับภาษีอย่างย่อได้) และตัวนับ BillCounters แยกแถวต่อสาขาต่อวันเอง
+export const billDay = (iso = thaiTimeISO()) => iso.slice(2, 4) + iso.slice(5, 7) + iso.slice(8, 10);
 async function branchBillPrefix(runner, branchId) {
   let set = '';
   try {
     const res = await runner(`SELECT billPrefix FROM dbo.Branches WHERE id = @id`, { id: String(branchId || '') });
     set = res.recordset.length ? res.recordset[0].billPrefix : '';
   } catch { /* ยังไม่มีตารางสาขา */ }
-  return cleanPrefix(set) || cleanPrefix(branchId) || 'POS';
+  return `${cleanPrefix(set) || cleanPrefix(branchId) || 'POS'}-${billDay()}`;
+}
+
+// ── จองเลขบิลตอนพิมพ์ใบแจ้งยอด (ตาราง BillReservations — ดู db/schema.sql) ──
+// ใบแจ้งยอดกับใบเสร็จของโต๊ะเดียวกันได้เลขเดียวกัน · พิมพ์ซ้ำได้เลขเดิม · โต๊ะไม่จ่าย เลขค้างให้ลูกค้ากลุ่มถัดไปของโต๊ะนั้น
+let reservationsReady = false;
+async function hasReservations() {
+  if (reservationsReady) return true;
+  try {
+    const res = await query(`SELECT OBJECT_ID('dbo.BillReservations', 'U') AS id`);
+    reservationsReady = !!(res.recordset[0] && res.recordset[0].id);
+  } catch { /* ถือว่ายังไม่มี */ }
+  return reservationsReady;
+}
+// เลขที่จองค้างไว้ของโต๊ะนี้ (วันนี้ = คำนำหน้าเดียวกัน) — เรียกหลัง lockBill(prefix)
+async function openReservation(runner, branchId, tableNo, prefix) {
+  const r = await runner(
+    `SELECT TOP (1) Id, OrderNumber FROM dbo.BillReservations
+      WHERE BranchId = @b AND TableNo = @t AND Prefix = @p AND UsedAt IS NULL ORDER BY Id`,
+    { b: branchId, t: tableNo, p: prefix });
+  return r.recordset[0] || null;
+}
+export async function reservePreBillNumber(data) {
+  const tableNo = toText(data.tableNo);
+  if (!tableNo) return { success: false, error: 'ไม่มีเลขโต๊ะ' };
+  if (!(await hasReservations())) return { success: false, outdated: true, error: 'ฐานข้อมูลยังไม่รองรับการจองเลขบิล — รัน update-api.bat' };
+  const branchId = await branchForWrite(data);
+  const prefix = await branchBillPrefix(query, branchId);
+  return withTransaction(async (runner) => {
+    await lockBill(runner, prefix);
+    const cur = await openReservation(runner, branchId, tableNo, prefix);
+    if (cur) return { success: true, orderNumber: cur.OrderNumber, reused: true };
+    const orderNumber = await nextOrderNumber(runner, prefix);
+    await runner(`INSERT INTO dbo.BillReservations (BranchId, TableNo, Prefix, OrderNumber) VALUES (@b, @t, @p, @no)`,
+      { b: branchId, t: tableNo, p: prefix, no: orderNumber });
+    return { success: true, orderNumber };
+  }, { isolation: 'READ_COMMITTED' });
 }
 
 // PaymentSummary.ClientRef (กันบิลซ้ำตอนหน้าเว็บส่งซ้ำ) — ฐานข้อมูลที่ยังไม่ได้รัน sql:init ไม่มีคอลัมน์นี้
 // จำเฉพาะตอนเจอแล้ว — รัน sql:init ทีหลังก็ใช้ได้ทันทีโดยไม่ต้องเปิด API ใหม่
-async function hasClientRef() { return true; }
+let clientRefReady = false;
+async function hasClientRef() {
+  if (clientRefReady) return true;
+  try {
+    const res = await query(`SELECT COL_LENGTH('dbo.PaymentSummary', 'ClientRef') AS n`);
+    clientRefReady = !!(res.recordset[0] && res.recordset[0].n);
+  } catch { /* ถือว่ายังไม่มี */ }
+  return clientRefReady;
+}
 
 // ส่วนลดของบิล (ชื่อ/ยอด/ประเภท) — ฐานข้อมูลที่ยังไม่ได้รัน sql:init ไม่มีคอลัมน์ → ข้ามไป บิลยังบันทึกได้ตามปกติ
-async function hasDiscountCols() { return true; }
+let discountColsReady = false;
+async function hasDiscountCols(runner) {
+  if (discountColsReady) return true;
+  try {
+    const res = await runner(`SELECT COL_LENGTH('dbo.PaymentSummary', 'DiscountKind') AS n`);
+    discountColsReady = !!(res.recordset[0] && res.recordset[0].n);
+  } catch { /* ถือว่ายังไม่มี */ }
+  return discountColsReady;
+}
+// ยอดแยกทีละคูปอง (คอลัมน์ DiscountDetail) — ฐานข้อมูลที่ยังไม่ได้รัน sql:init ไม่มีคอลัมน์ → บันทึกแค่ยอดรวมแบบเดิม
+let discountDetailReady = false;
+async function hasDiscountDetail(runner) {
+  if (discountDetailReady) return true;
+  try {
+    const res = await runner(`SELECT COL_LENGTH('dbo.PaymentSummary', 'DiscountDetail') AS n`);
+    discountDetailReady = !!(res.recordset[0] && res.recordset[0].n);
+  } catch { /* ถือว่ายังไม่มี */ }
+  return discountDetailReady;
+}
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+// รายการคูปองของบิล [{ id, code, title, amount }] — ผลรวมต้องเท่ายอดส่วนลดจริงของบิล
+// ยอดแยกมาจากหน้าเว็บ (ระบบสมาชิกคิดให้ทีละใบ) แต่ยอดรวมถูกจำกัดไม่ให้เกินยอดอาหาร → ถ้ารวมแล้วเกิน ปรับลดตามสัดส่วน
+export function couponDetailOf(list, total) {
+  const items = (Array.isArray(list) ? list : []).slice(0, 10).map(c => ({
+    id: toText(c && c.id) ? String(c.id).slice(0, 60) : '',
+    code: toText(c && c.code) ? String(c.code).slice(0, 80) : '',
+    title: (toText(c && c.title) || 'คูปอง').slice(0, 120),
+    amount: Math.max(0, r2(c && (c.amount ?? c.discount)))
+  }));
+  const cap = Math.max(0, r2(total));
+  if (!items.length || !(cap > 0)) return [];
+  const sum = r2(items.reduce((s, c) => s + c.amount, 0));
+  if (sum > cap && sum > 0) {
+    let left = cap;
+    items.forEach((c, i) => { c.amount = i === items.length - 1 ? r2(left) : r2(c.amount * cap / sum); left = r2(left - c.amount); });
+  }
+  return items;
+}
 const cleanDiscount = (d) => {
-  const amount = Math.round((Number(d && d.amount) || 0) * 100) / 100;
+  const amount = r2(d && d.amount);
   if (!(amount > 0)) return null;
-  return { name: toText(d.name).slice(0, 200) || 'ส่วนลด', amount, kind: d.kind === 'coupon' ? 'coupon' : 'store' };
+  const kind = d.kind === 'coupon' ? 'coupon' : 'store';
+  return { name: toText(d.name) ? String(d.name).slice(0, 200) : 'ส่วนลด', amount, kind, detail: kind === 'coupon' ? couponDetailOf(d.detail, amount) : [] };
 };
 async function saveBillDiscount(runner, orderNumber, discount) {
   const d = cleanDiscount(discount);
   if (!d || !orderNumber || !(await hasDiscountCols(runner))) return;
-  await runner(`UPDATE dbo.PaymentSummary SET DiscountName = @name, DiscountAmount = @amount, DiscountKind = @kind WHERE orderNumber = @no`,
-    { ...d, no: orderNumber });
+  const withDetail = d.detail.length > 0 && await hasDiscountDetail(runner);
+  await runner(`UPDATE dbo.PaymentSummary SET DiscountName = @name, DiscountAmount = @amount, DiscountKind = @kind${withDetail ? ', DiscountDetail = @detail' : ''} WHERE orderNumber = @no`,
+    { name: d.name, amount: d.amount, kind: d.kind, no: orderNumber, ...(withDetail ? { detail: JSON.stringify(d.detail) } : {}) });
 }
 
 // id ของกะที่เปิดค้างอยู่ — คีออสไม่รู้จักกะ จึงต้องให้ฝั่งเซิร์ฟเวอร์ผูกให้ตอนบันทึกยอด
 async function openShiftId(runner) {
-  const res = await runner(`SELECT id FROM dbo.Shifts WHERE LOWER(ISNULL([status], '')) = 'open' ORDER BY Seq DESC LIMIT 1`);
+  const res = await runner(`SELECT TOP (1) id FROM dbo.Shifts WHERE LOWER(ISNULL([status], '')) = 'open' ORDER BY Seq DESC`);
   return res.recordset.length ? String(res.recordset[0].id) : '';
 }
+
+// เลขบิลของรายการชำระผ่าน QR นี้ (ถ้าบันทึกบิลไปแล้ว) — ใช้กู้รายการที่ค้าง "กำลังออกบิล"
+export const kioskOrderOfSession = (sessionId) => findKioskOrderBySession(query, sessionId);
+
+// อ้างอิงรายการชำระผ่าน QR ในบิล (PaymentSummary.ClientRef) — ใช้กันบิลซ้ำแม้ไม่มีแถวในโต๊ะ
+// (สลิปผ่านอัตโนมัติไม่ลงโต๊ะ · QR กลับบ้านที่ปิดช่องแล้ว) เช่นตอนกู้รายการค้าง "กำลังออกบิล" หลังเครื่อง API ดับ
+const kioskRef = (sessionId) => ('kiosk:' + String(sessionId || '')).slice(0, 60);
 
 // ออเดอร์คีออสของ sessionId นี้ที่บันทึกไปแล้ว (ถ้ามี) — คืนเลขบิลเดิมเพื่อกันบิลซ้ำตอนยิงซ้ำ
 async function findKioskOrderBySession(runner, sessionId) {
   if (!sessionId) return '';
+  if (await hasClientRef()) {
+    const byRef = await runner(`SELECT TOP (1) orderNumber FROM dbo.PaymentSummary WHERE ClientRef = @ref`, { ref: kioskRef(sessionId) });
+    if (byRef.recordset[0] && byRef.recordset[0].orderNumber) return String(byRef.recordset[0].orderNumber);
+  }
   const res = await runner(
-    `SELECT [Options] FROM dbo.TableOrders WHERE SessionId = @sid ORDER BY RowId DESC LIMIT 50`,
+    `SELECT TOP (50) [Options] FROM dbo.TableOrders WHERE SessionId = @sid ORDER BY RowId DESC`,
     { sid: String(sessionId) }
   );
   for (const row of res.recordset) {
@@ -116,8 +222,32 @@ async function findKioskOrderBySession(runner, sessionId) {
   return '';
 }
 
+// ลูกค้าใช้คูปองสมาชิกในหน้าสั่งเอง → บันทึกเป็นส่วนลดของบิล (รายงานส่วนลด) — เรียกหลังมีแถว PaymentSummary แล้ว
+// ชื่อคูปองที่ลูกค้าใช้ + ยอดแยกทีละใบ (หน้าลูกค้ารุ่นเก่าไม่ส่งรายละเอียดมา → ชื่อรวมแบบเดิม)
+async function saveKioskDiscount(runner, orderNo, data) {
+  const kioskCoupons = couponDetailOf(data.couponDetail, data.couponDiscount);
+  await saveBillDiscount(runner, orderNo, {
+    name: kioskCoupons.length ? `คูปอง ${kioskCoupons.map(c => c.title).join(' + ')} (สั่งเอง)` : 'คูปองสมาชิก (สั่งเอง)',
+    amount: data.couponDiscount, kind: 'coupon', detail: kioskCoupons
+  });
+}
+
+// ── QR สั่งกลับบ้าน (ลิงก์ /kiosk?mode=takeaway) ──
+// จ่ายสำเร็จ = ได้เลขบิล + ส่งครัวทันที แต่ "ยังไม่นับยอดขาย" จนพนักงานกด ชำระเรียบร้อย ตอนลูกค้ามารับ (completeTakeawayOrder)
+//   Orders ติดป้าย Address = TAKEAWAY_QR_ADDR · ยังไม่มีแถว PaymentSummary → รายงานยอดขายตัดบิลนี้ออก (TAKEAWAY_OPEN_SQL)
+//   ช่องที่หน้าพนักงาน = แถว TableOrders สถานะ paid ที่ TableNumber = เลขบิลเต็ม (ไม่ซ้ำข้ามวัน) → หน้าขายโชว์ #052 ในโซนห่อกลับบ้าน
+export const TAKEAWAY_QR_ADDR = 'QR กลับบ้าน';
+// เงื่อนไข SQL: แถว Orders (alias o) ของบิล QR กลับบ้านที่พนักงานยังไม่กดชำระเรียบร้อย
+export const TAKEAWAY_OPEN_SQL = (o = 'o') => `(ISNULL(${o}.Address, '') = N'${TAKEAWAY_QR_ADDR}' AND NOT EXISTS (SELECT 1 FROM dbo.PaymentSummary tq WHERE tq.orderNumber = ${o}.OrderNumber))`;
+// ช่องของบิล QR กลับบ้าน (TableNumber = เลขบิลเต็ม เช่น UHC-261206-#052) — ห้ามปิด/ย้ายด้วยคำสั่งโต๊ะปกติ
+// ไม่งั้นรายการที่ลูกค้าจ่ายแล้วหายไปโดยยอดไม่ถูกบันทึก (ต้องปิดด้วย completeTakeawayOrder)
+export const isTakeawayTile = (name) => /^.+-\d{6}-#\d+$/.test(String(name || '').trim());
+const TAKEAWAY_TILE_MSG = 'ช่องบิล QR กลับบ้าน — ปิดได้ด้วยปุ่ม "ชำระเรียบร้อย · พิมพ์บิล" ที่หน้าขายเท่านั้น (ย้าย/รวมโต๊ะไม่ได้)';
+const shortBill = (no) => { const m = /-#(\d+)$/.exec(String(no || '')); return m ? '#' + m[1] : String(no || ''); };
+
 export async function handleKioskPaidOrder(data) {
-  const table   = String(data.tableNumber || '');
+  const takeaway = !!data.takeawayQr;
+  const table   = takeaway ? '' : String(data.tableNumber || '');
   const items   = data.items || [];
   const total   = Number(data.total) || 0;
   const method  = data.paymentMethod || 'เงินโอน (QR)';
@@ -137,8 +267,8 @@ export async function handleKioskPaidOrder(data) {
     if (dup) return { success: true, orderNumber: dup, duplicate: true };
 
     const orderNo = await nextOrderNumber(runner, prefix);
-    const name    = table ? `โต๊ะ ${table} (สั่งเอง)` : 'สั่งเอง';
-    const addr    = table ? `โต๊ะ ${table}` : 'สั่งเอง';
+    const name    = takeaway ? `กลับบ้าน ${shortBill(orderNo)} (QR)` : table ? `โต๊ะ ${table} (สั่งเอง)` : 'สั่งเอง';
+    const addr    = takeaway ? TAKEAWAY_QR_ADDR : table ? `โต๊ะ ${table}` : 'สั่งเอง';
     const tsLocal = toThaiClock(time);
 
     // 1) บิลในตาราง Orders — สถานะ Pending เพื่อให้จอครัวเห็นทันที
@@ -146,7 +276,7 @@ export async function handleKioskPaidOrder(data) {
     for (const item of items) {
       const qty    = Number(item.quantity) || 1;
       const unit   = Number(item.food && item.food.price) || 0;
-      const dining = (item.dining && item.dining.name) ? item.dining.name : 'ทานที่ร้าน';
+      const dining = takeaway ? 'ห่อกลับบ้าน' : (item.dining && item.dining.name) ? item.dining.name : 'ทานที่ร้าน';
       orderRows.push([time, orderNo, name, addr, (item.food && item.food.name) || '', dining, unit * qty, total, 'Pending', time, null, by, qty, tsLocal, branchId]);
       const opt = itemOptionText(item);
       if (opt) orderRows.push([time, orderNo, name, addr, '↳ ' + opt, dining, 0, total, 'Pending', time, null, by, null, tsLocal, branchId]);
@@ -154,20 +284,26 @@ export async function handleKioskPaidOrder(data) {
     await insertRows('Orders', ORDER_INSERT_COLS, orderRows, runner);
 
     // 2) ยอดชำระ — ผูกกับกะที่เปิดอยู่ ให้สรุปกะและรายงานนับยอดจากคีออสด้วย
-    const shiftId = await openShiftId(runner);
-    await insertRows('PaymentSummary', PAYMENT_COLS, [[time, orderNo, table, method, total, by, shiftId, null, branchId]], runner);
-    // ลูกค้าใช้คูปองสมาชิกในหน้าสั่งเอง → บันทึกเป็นส่วนลดของบิล (รายงานส่วนลด)
-    await saveBillDiscount(runner, orderNo, { name: 'คูปองสมาชิก (สั่งเอง)', amount: data.couponDiscount, kind: 'coupon' });
+    //    QR กลับบ้าน: ยังไม่บันทึก — บันทึกตอนพนักงานกดชำระเรียบร้อย (completeTakeawayOrder)
+    if (!takeaway) {
+      const shiftId = await openShiftId(runner);
+      const payRow = [time, orderNo, table, method, total, by, shiftId, null, branchId];
+      if (await hasClientRef()) await insertRows('PaymentSummary', [...PAYMENT_COLS, 'ClientRef'], [[...payRow, kioskRef(session)]], runner);
+      else await insertRows('PaymentSummary', PAYMENT_COLS, [payRow], runner);
+      await saveKioskDiscount(runner, orderNo, data);
+    }
 
     // 3) รายการรายโต๊ะ สถานะ paid — โต๊ะยังโชว์ว่ามีลูกค้า แต่ระบบไม่เก็บเงินซ้ำ
-    const tableRows = items.map(item => {
+    //    สลิปผ่านการตรวจอัตโนมัติ (skipTable) = จบในตัว ไม่ขึ้นที่โต๊ะหน้าพนักงาน — Print Server พิมพ์ใบเสร็จ + ใบครัวเอง
+    //    QR กลับบ้าน = ขึ้นช่องเลขบิลเสมอ (รอพนักงานกดชำระเรียบร้อย)
+    const tableRows = data.skipTable && !takeaway ? [] : items.map(item => {
       const opt = itemOptionText(item);
       const paidNote = '💳 ชำระแล้ว ' + orderNo;
-      return [table, session, (item.food && item.food.name) || '', (item.food && item.food.nameEn) || '',
+      return [takeaway ? orderNo : table, session, (item.food && item.food.name) || '', (item.food && item.food.nameEn) || '',
         Number(item.food && item.food.price) || 0, Number(item.quantity) || 1,
         opt ? `${opt} | ${paidNote}` : paidNote, time, 'paid', by, branchId];
     });
-    await insertRows('TableOrders', TABLE_COLS, tableRows, runner);
+    if (tableRows.length) await insertRows('TableOrders', TABLE_COLS, tableRows, runner);
 
     // 4) ส่งแต้มเข้าระบบสมาชิก (ลูกค้าใส่เลขสมาชิกก่อนสั่ง) — เข้าคิวพร้อมบิล
     await queueBill(runner, branchId, billPayload({
@@ -180,6 +316,9 @@ export async function handleKioskPaidOrder(data) {
   }, { isolation: 'READ_COMMITTED' });
   if (result.success && !result.duplicate) {
     sendBillNow(branchId, result.orderNumber).then(() => flushCrmQueue()).catch(() => {});
+    await logActivity({ kind: takeaway ? 'order' : 'pay', branchId, tableNo: takeaway ? shortBill(result.orderNumber) : table, orderNumber: result.orderNumber, sessionId: session, amount: total,
+      detail: method + (takeaway ? ' · QR กลับบ้าน (รอพนักงานกดชำระเรียบร้อย)' : ' · ลูกค้าสั่งและจ่ายเอง') + (data.memberId ? ' · สมาชิก ' + data.memberId : ''), staff: { name: 'ลูกค้าสั่งเอง' },
+      items: items.map(item => ({ name: (item.food && item.food.name) || '', qty: Number(item.quantity) || 1, price: (Number(item.food && item.food.price) || 0) * (Number(item.quantity) || 1) })) });
   }
 
   // 4) ตัดสต็อกตาม BOM — อยู่นอกทรานแซกชันโดยตั้งใจ บิลกับยอดเงินบันทึกไปแล้ว
@@ -197,20 +336,89 @@ export async function handleKioskPaidOrder(data) {
   return result;
 }
 
+// ── QR กลับบ้าน: พนักงานกด "ชำระเรียบร้อย" ตอนลูกค้ามารับ → บันทึกยอด (PaymentSummary) + ปิดช่องเลขบิล ──
+// ทำครั้งเดียวต่อบิล (กดซ้ำ/สองเครื่องพร้อมกัน = ได้ผลเดิม ไม่บันทึกยอดซ้ำ) · เวลา/กะ = ตอนกด (ยอดนับตอนนี้)
+export async function saveTakeawayPayment({ orderNumber, branchId, total, method, staff, payload, sessionId }) {
+  const orderNo = toText(orderNumber);
+  return withTransaction(async (runner) => {
+    await lockKey(runner, 'takeaway:' + orderNo);
+    const orders = (await runner(`SELECT [Status], TotalAmount, Address, BranchId FROM dbo.Orders WHERE OrderNumber = @n`, { n: orderNo })).recordset;
+    if (!orders.length) return { success: false, error: 'ไม่พบบิล ' + orderNo };
+    if (!orders.some(o => String(o.Address || '') === TAKEAWAY_QR_ADDR)) return { success: false, error: 'บิลนี้ไม่ใช่บิล QR กลับบ้าน' };
+    const clearTile = () => runner(`DELETE FROM dbo.TableOrders WHERE TableNumber = @n`, { n: orderNo });
+    // บิลถูกยกเลิกไปแล้ว (หน้ายกเลิกบิล) → ไม่บันทึกยอด แค่ปิดช่อง
+    if (orders.every(o => String(o.Status || '').toLowerCase() === 'cancelled')) { await clearTile(); return { success: true, cancelled: true, orderNumber: orderNo }; }
+    const paid = (await runner(`SELECT TOP (1) [timestamp], paymentMethod, grandTotal FROM dbo.PaymentSummary WHERE orderNumber = @n`, { n: orderNo })).recordset[0];
+    if (paid) { await clearTile(); return { success: true, already: true, orderNumber: orderNo, method: String(paid.paymentMethod || ''), total: Number(paid.grandTotal) || 0 }; }
+    const amount = Number.isFinite(Number(total)) ? Number(total) : (Number(orders[0].TotalAmount) || 0);
+    const bid = branchId || String(orders[0].BranchId || '');
+    const time = thaiTimeISO();
+    const shiftId = await openShiftId(runner);
+    const payRow = [time, orderNo, `กลับบ้าน ${shortBill(orderNo)}`, method || 'เงินโอน (QR)', amount, toText(staff) || 'Self-Order', shiftId, null, bid];
+    if (sessionId && await hasClientRef()) await insertRows('PaymentSummary', [...PAYMENT_COLS, 'ClientRef'], [[...payRow, kioskRef(sessionId)]], runner);
+    else await insertRows('PaymentSummary', PAYMENT_COLS, [payRow], runner);
+    await saveKioskDiscount(runner, orderNo, payload || {});
+    await clearTile();
+    return { success: true, orderNumber: orderNo, method: method || 'เงินโอน (QR)', total: amount, at: time, branchId: bid };
+  }, { isolation: 'READ_COMMITTED' });
+}
+
 // ── รายการอาหารรายโต๊ะ ──
-export async function addTableOrder(data) {
+// ── GolfPlanet: ลูกค้าสแกน QR สั่งเข้าโต๊ะ จ่ายทีหลัง ──
+// ไม่ออกบิล ไม่บันทึกยอด — แค่ลงรายการที่โต๊ะ (Status pending, RecordedBy Self-Order) เหมือนพนักงานคีย์ให้
+// ใบครัวพิมพ์ผ่าน Print Server (getKitchenQueue หยิบรายการ Self-Order ที่ยังไม่ปิดโต๊ะ) · พนักงานพิมพ์ใบเรียกเก็บ/ปิดบิลตามปกติ
+// items = ราคาที่ผ่าน priceKioskOrder แล้ว (router) · sessionId เดิมส่งซ้ำ = ไม่ลงซ้ำ
+export async function kioskTableOrder(data) {
+  const tableNumber = toText(data.tableNumber).slice(0, 50);
+  const sessionId = toText(data.sessionId).slice(0, 80);
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (!tableNumber) return { success: false, error: 'ไม่พบเลขโต๊ะ — สแกน QR ที่โต๊ะอีกครั้ง' };
+  if (!sessionId) return { success: false, error: 'ข้อมูลออเดอร์ไม่ครบ ลองกดส่งอีกครั้ง' };
+  if (items.length === 0) return { success: false, error: 'ไม่มีรายการอาหารในออเดอร์' };
+  const branchId = await branchForWrite(data);
+  const timestamp = thaiTimeISO();
+  const dining = toText(data.dining);
+  const dup = await query(
+    `SELECT TOP (1) 1 AS x FROM dbo.TableOrders WHERE SessionId = @s AND ISNULL(TableNumber, '') = @t${branchFilter(branchId)}`,
+    { s: sessionId, t: tableNumber, branchId });
+  if (dup.recordset.length) return { success: true, sessionId, duplicate: true };
+  const rows = items.map(item => {
+    const opt = [itemOptionText(item), dining === 'ห่อกลับบ้าน' ? '🛍️ ห่อกลับบ้าน' : ''].filter(Boolean).join(', ');
+    return [tableNumber, sessionId, (item.food && item.food.name) || '', (item.food && item.food.nameEn) || '',
+      Number(item.food && item.food.price) || 0, Number(item.quantity) || 1, opt, timestamp, 'pending', 'Self-Order', branchId];
+  });
+  await insertRows('TableOrders', TABLE_COLS, rows);
+  const amount = items.reduce((t, item) => t + (Number(item.food && item.food.price) || 0) * (Number(item.quantity) || 1), 0);
+  await logActivity({ kind: 'order', branchId, tableNo: tableNumber, sessionId, at: timestamp, staff: { name: 'ลูกค้าสั่งเอง' },
+    detail: 'ลูกค้าสแกน QR สั่งเข้าโต๊ะ (จ่ายทีหลัง)',
+    items: items.map(item => ({ name: (item.food && item.food.name) || '', qty: Number(item.quantity) || 1, price: (Number(item.food && item.food.price) || 0) * (Number(item.quantity) || 1) })),
+    amount });
+  return { success: true, sessionId, total: amount };
+}
+
+export async function addTableOrder(data, user) {
   const tableNumber = data.tableNumber || '';
   const sessionId   = data.sessionId   || String(Date.now());
   const items       = data.items       || [];
   const timestamp   = data.timestamp   || thaiTimeISO();
   const recordedBy  = data.recordedBy  || '';
   const branchId    = await branchForWrite(data);
+  // หน้าเว็บส่งซ้ำด้วย sessionId เดิม (รอบแรกบันทึกแล้วแต่คำตอบหายกลางทาง) → ไม่บันทึกรายการซ้ำ
+  if (data.sessionId) {
+    const dup = await query(
+      `SELECT TOP (1) 1 AS x FROM dbo.TableOrders WHERE SessionId = @s AND ISNULL(TableNumber, '') = @t${branchFilter(branchId)}`,
+      { s: String(sessionId), t: String(tableNumber), branchId });
+    if (dup.recordset.length) return { success: true, sessionId, duplicate: true };
+  }
   const rows = items.map(item => [
     tableNumber, sessionId, (item.food && item.food.name) || '', (item.food && item.food.nameEn) || '',
     Number(item.food && item.food.price) || 0, Number(item.quantity) || 1,
     itemOptionText(item), timestamp, 'pending', recordedBy, branchId
   ]);
   await insertRows('TableOrders', TABLE_COLS, rows);
+  await logActivity({ kind: 'order', branchId, tableNo: tableNumber, sessionId, at: timestamp, staff: await staffOf(user, recordedBy),
+    items: items.map(item => ({ name: (item.food && item.food.name) || '', qty: Number(item.quantity) || 1, price: (Number(item.food && item.food.price) || 0) * (Number(item.quantity) || 1) })),
+    amount: items.reduce((t, item) => t + (Number(item.food && item.food.price) || 0) * (Number(item.quantity) || 1), 0) });
   return { success: true, sessionId };
 }
 
@@ -218,16 +426,33 @@ export async function clearAllTableOrders(data = {}) {
   // ล้างทุกแถวรวมรายการที่ลูกค้าจ่ายมาแล้วจากคีออส — ของพวกนั้นถูกบันทึกเป็นบิลตั้งแต่ตอนจ่ายแล้ว
   // ระบุสาขามา = ล้างเฉพาะโต๊ะของสาขานั้น ไม่ไปล้างโต๊ะของสาขาอื่น
   const branchId = requestedBranch(data);
-  await query(`DELETE FROM dbo.TableOrders WHERE 1 = 1${branchFilter(branchId)}`, { branchId });
+  // ยกเว้นช่อง QR กลับบ้านที่ยังรอลูกค้ามารับ (TableNumber = เลขบิล) — ยอดยังไม่ถูกบันทึก ต้องรอพนักงานกดชำระเรียบร้อย
+  await query(`DELETE FROM dbo.TableOrders WHERE NOT (ISNULL([Status], '') = 'paid' AND ISNULL(TableNumber, '') LIKE N'%-[0-9][0-9][0-9][0-9][0-9][0-9]-#%')${branchFilter(branchId)}`, { branchId });
   return { success: true };
 }
 
 export async function clearTableOrders(data) {
   const tableNumber = String(data.tableNumber || '');
   // includePaid = ปิดโต๊ะจบจริง ๆ → ล้างรายการที่จ่ายแล้วด้วย
-  const includePaid = data.includePaid === true;
+  // ช่อง QR กลับบ้าน: รายการที่ลูกค้าจ่ายแล้วยังไม่ถูกนับยอด — ล้างด้วยคำสั่งนี้ไม่ได้ (เช่น พนักงานคีย์เพิ่มแล้วชำระเงินปกติ)
+  const includePaid = data.includePaid === true && !isTakeawayTile(tableNumber);
   // โต๊ะ 1 ของแต่ละสาขาคือคนละโต๊ะ — ต้องล้างเฉพาะของสาขาที่ขอ
   const branchId = requestedBranch(data);
+  // ปิดบิล: หน้าเว็บส่ง sessionIds ของรายการที่อยู่ในบิลมา → ลบเฉพาะรายการพวกนั้น
+  // รายการที่เครื่องอื่นสั่งเพิ่มเข้ามาระหว่างแคชเชียร์เปิดหน้าชำระเงิน (ยังไม่ได้คิดเงิน) ยังค้างอยู่ในโต๊ะ ไม่หายไปเฉย ๆ
+  // (ส่งพร้อมกันทั้งรอบ = sessionId เดียวกัน รายการของรอบหนึ่งจึงอยู่ในบิลครบทั้งรอบเสมอ)
+  if (Array.isArray(data.sessionIds)) {
+    const ids = [...new Set(data.sessionIds.map(s => String(s ?? '')))].slice(0, 1500);
+    const params = { t: tableNumber, branchId };
+    const names = ids.map((s, i) => { params[`s${i}`] = s; return `@s${i}`; });
+    const billed = names.length ? `(ISNULL(SessionId, '') IN (${names.join(', ')}) AND ISNULL([Status], '') <> 'paid')` : '1 = 0';
+    const res = await query(
+      `DELETE FROM dbo.TableOrders WHERE TableNumber = @t${branchFilter(branchId)}
+         AND (${billed}${includePaid ? ` OR ISNULL([Status], '') = 'paid'` : ''})`,
+      params
+    );
+    return { success: true, cleared: res.rowsAffected[0] };
+  }
   await query(
     `DELETE FROM dbo.TableOrders WHERE TableNumber = @t${branchFilter(branchId)}
        ${includePaid ? '' : `AND ISNULL([Status], '') <> 'paid'`}`,
@@ -236,32 +461,58 @@ export async function clearTableOrders(data) {
   return { success: true };
 }
 
-export async function deleteTableOrderItem(data) {
-  const res = await query(
-    `DELETE FROM dbo.TableOrders
-      WHERE RowId = (SELECT RowId FROM dbo.TableOrders
-                      WHERE TableNumber = @t
-                        AND SessionId = @s
-                        AND ISNULL(ItemName, '') = @n${branchFilter(requestedBranch(data))}
-                      ORDER BY RowId DESC LIMIT 1)`,
-    { t: String(data.tableNumber || ''), s: String(data.sessionId || ''), n: String(data.itemName || ''), branchId: requestedBranch(data) }
-  );
+// ยกเลิกรายการในโต๊ะ (ยังไม่ชำระ) — ต้องมีเหตุผล · จดลงบันทึกการทำงาน
+export async function deleteTableOrderItem(data, user) {
+  const reason = String(data.reason || '').trim().slice(0, 300);
+  if (reason.length < 2) return { success: false, error: 'กรุณาใส่เหตุผลที่ยกเลิกรายการ (ถ้าหน้าจอไม่มีช่องให้ใส่ ให้รีเฟรชหน้าเว็บ)' };
+  const params = { t: String(data.tableNumber || ''), s: String(data.sessionId || ''), n: String(data.itemName || ''), branchId: requestedBranch(data) };
+  const row = (await query(
+    `SELECT TOP (1) RowId, ItemName, ItemPrice, Quantity, [Timestamp], RecordedBy FROM dbo.TableOrders
+      WHERE TableNumber = @t AND SessionId = @s AND ISNULL(ItemName, '') = @n${branchFilter(requestedBranch(data))}
+        ${isTakeawayTile(params.t) ? `AND ISNULL([Status], '') <> 'paid'` : ''}
+      ORDER BY RowId DESC`, params)).recordset[0];
+  if (!row) return { success: false };
+  const res = await query(`DELETE FROM dbo.TableOrders WHERE RowId = @id`, { id: row.RowId });
+  if (res.rowsAffected[0] > 0) {
+    const qty = Number(row.Quantity) || 1;
+    const mins = row.Timestamp ? Math.round((Date.now() - new Date(row.Timestamp).getTime()) / 60000) : null;
+    await logActivity({ kind: 'cancel_item', branchId: requestedBranch(data) || await branchForWrite(data), tableNo: params.t, sessionId: params.s, reason,
+      items: [{ name: row.ItemName, qty, price: (Number(row.ItemPrice) || 0) * qty }], amount: (Number(row.ItemPrice) || 0) * qty,
+      detail: mins != null && mins >= 0 ? 'สั่งไปแล้ว ' + mins + ' นาที' : '', staff: await staffOf(user, data.staff) });
+  }
   return { success: res.rowsAffected[0] > 0 };
 }
 
 export async function moveTable(data) {
+  if (isTakeawayTile(data.fromTable) || isTakeawayTile(data.toTable)) return { success: false, error: TAKEAWAY_TILE_MSG };
   // ย้ายทั้งโต๊ะ = ลูกค้าย้ายที่นั่งจริง จึงยกรายการที่จ่ายมาแล้วจากคีออสไปด้วย
   const res = await query(
     `UPDATE dbo.TableOrders SET TableNumber = @to WHERE TableNumber = @from${branchFilter(requestedBranch(data))}`,
     { to: String(data.toTable || ''), from: String(data.fromTable || ''), branchId: requestedBranch(data) }
   );
-  return { success: res.rowsAffected[0] > 0 };
+  // เลขบิลที่จองไว้ (พิมพ์ใบแจ้งยอดแล้ว) ย้ายตามโต๊ะไปด้วย — ถ้าโต๊ะปลายทางยังไม่มีเลขจองของตัวเอง
+  if (res.rowsAffected[0] > 0 && data.toTable && await hasReservations()) {
+    try {
+      const b = await branchForWrite(data);
+      await query(
+        `UPDATE dbo.BillReservations SET TableNo = @to
+          WHERE BranchId = @b AND TableNo = @from AND UsedAt IS NULL
+            AND NOT EXISTS (SELECT 1 FROM dbo.BillReservations x WHERE x.BranchId = @b AND x.TableNo = @to AND x.UsedAt IS NULL)`,
+        { to: String(data.toTable), from: String(data.fromTable || ''), b });
+    } catch (err) { console.error('[moveTable] reservation', err.message || err); }
+  }
+  // เมนูที่กำลังจับเวลาอยู่ย้ายตามโต๊ะ (โต๊ะที่มีแต่การจับเวลา ยังไม่มีรายการอื่น ก็ย้ายได้)
+  let timers = 0;
+  try { timers = await moveTableTimers(String(data.fromTable || ''), String(data.toTable || ''), requestedBranch(data)); }
+  catch (err) { console.error('[moveTable] timers', err.message || err); }
+  return { success: res.rowsAffected[0] > 0 || timers > 0 };
 }
 
 // ย้าย/แยกเฉพาะบางรายการไปอีกโต๊ะ (จับคู่ด้วย sessionId+itemName+options+price ตามจำนวนที่เลือก)
 export async function moveTableItems(data) {
   const fromTable = String(data.fromTable || '');
   const toTable   = String(data.toTable   || '');
+  if (isTakeawayTile(toTable)) return { success: false, error: TAKEAWAY_TILE_MSG };
   const need = {};
   (data.keys || []).forEach(k => {
     const sig = `${k.sessionId || ''}|${k.itemName || ''}|${k.options || ''}|${Number(k.price) || 0}`;
@@ -290,7 +541,7 @@ export async function moveTableItems(data) {
 
 // ── บิล ──
 // rows = อาเรย์ 13 ช่องเรียงตามหัวตารางเดิม (หน้าบ้านส่งมาแบบนี้ตั้งแต่ยุคชีท)
-export async function insertOrder(data) {
+export async function insertOrder(data, user) {
   const rows = Array.isArray(data.rows) ? data.rows : [];
   // บิลค้างในเครื่องที่ส่งซ้ำจากหน้าเว็บรุ่นเก่าไม่มี branchId → ลงสาขาหลัก
   const branchId = await branchForWrite(data);
@@ -303,17 +554,27 @@ export async function insertOrder(data) {
   const givenNo = assign ? '' : (toText(data.payment && data.payment.orderNumber) || toText(rows[0] && rows[0][1]));
   const given = parseBill(givenNo);
   const prefix = given ? given.prefix : await branchBillPrefix(query, branchId);
+  // บิลของโต๊ะที่พิมพ์ใบแจ้งยอดไว้ → ใช้เลขที่จองไว้ ใบแจ้งยอดกับใบเสร็จเลขเดียวกัน
+  const resvTable = assign && data.payment ? toText(data.payment.tableNo) : '';
+  const useResv = !!resvTable && await hasReservations();
   const result = await withTransaction(async (runner) => {
     await lockBill(runner, prefix);
     if (useRef) {
       // ส่งซ้ำ (เน็ตหลุดหลังเซิร์ฟเวอร์บันทึกแล้ว) → คืนเลขบิลเดิม ไม่บันทึกซ้ำ
       const dup = await runner(
-        `SELECT orderNumber FROM dbo.PaymentSummary WHERE ClientRef = @ref LIMIT 1`,
+        `SELECT TOP (1) orderNumber FROM dbo.PaymentSummary WHERE ClientRef = @ref`,
         { ref: clientRef }
       );
       if (dup.recordset.length) return { success: true, orderNumber: dup.recordset[0].orderNumber, duplicate: true };
     }
-    const orderNo = assign ? await nextOrderNumber(runner, prefix) : givenNo;
+    let orderNo = givenNo;
+    if (assign) {
+      const resv = useResv ? await openReservation(runner, branchId, resvTable, prefix) : null;
+      if (resv) {
+        orderNo = resv.OrderNumber;
+        await runner(`UPDATE dbo.BillReservations SET UsedAt = SYSUTCDATETIME() WHERE Id = @id`, { id: resv.Id });
+      } else orderNo = await nextOrderNumber(runner, prefix);
+    }
     if (given) await bumpCounter(runner, given.prefix, given.n);
     if (rows.length > 0) {
       const values = rows.map(r => {
@@ -364,6 +625,13 @@ export async function insertOrder(data) {
       if (crm) result.crm = crm;
     }
     flushCrmQueue().catch(() => {});
+    if (data.payment && !result.duplicate) {
+      const p = data.payment;
+      const disc = data.discount && Number(data.discount.amount) > 0 ? ' · ส่วนลด ' + (data.discount.name || '') + ' ' + Number(data.discount.amount).toFixed(2) : '';
+      await logActivity({ kind: 'pay', branchId, tableNo: p.tableNo, orderNumber: result.orderNumber, amount: Number(p.grandTotal) || 0,
+        detail: String(p.paymentMethod || '') + disc + (data.memberId ? ' · สมาชิก ' + data.memberId : ''), staff: await staffOf(user, p.staff),
+        items: rows.filter(Array.isArray).filter(r => toText(r[4]) && !String(r[4]).startsWith('↳')).map(r => ({ name: toText(r[4]), qty: toNum(r[12]) || 1, price: toNum(r[6]) || 0 })) });
+    }
   }
   return result;
 }
@@ -379,8 +647,8 @@ export async function updateStatus(data) {
   const id = String(data.orderId ?? '').trim();
   if (!id || !status) return { success: false, error: 'ไม่ได้ระบุเลขบิลหรือสถานะ' };
   const params = { status, completion: String(data.completionTime || ''), id };
-  const SET = `SET [Status] = CAST(@status AS varchar(30)),
-            CompletionTime = CASE WHEN LOWER(CAST(@status AS varchar(30))) = 'completed' AND CAST(@completion AS varchar(40)) <> '' THEN CAST(@completion AS varchar(40)) ELSE CompletionTime END`;
+  const SET = `SET [Status] = @status,
+            CompletionTime = CASE WHEN LOWER(@status) = 'completed' AND @completion <> '' THEN @completion ELSE CompletionTime END`;
   // ทรานแซกชันเดียว = ชนกับการออกบิลแล้วลองใหม่เองอัตโนมัติ (withTransaction) ไม่ตอบ error ให้ครัวต้องกดซ้ำ
   const affected = await withTransaction(async (runner) => {
     let res = await runner(`UPDATE dbo.Orders ${SET} WHERE OrderNumber = @id`, params);
@@ -487,132 +755,24 @@ export async function saveLiquorRecord(data) {
 
 // บันทึกการทิ้ง / การเตรียม / การนับสต็อก — ตาราง Waste เดียวกัน แยกด้วยคอลัมน์ kind (waste/prep/count)
 // itemType: 'menu' (เมนูที่ขาย) / 'ingredient' (วัตถุดิบในระบบสต็อก)
+const BACKDATE_DAYS = 7;   // เลือกวันที่ย้อนหลังได้ไม่เกิน 7 วัน (หน้าทิ้ง/เตรียม/นับ)
 async function saveKitchenLog(data, kind) {
   const ts = data.timestamp || thaiTimeISO();
-  const itemType = data.itemType === 'ingredient' ? 'ingredient' : 'menu';
-  await insertRows('Waste', ['timestamp','branch','itemName','category','qty','unit','note','staff','TsLocal','kind','itemType'], [[
-    ts, toText(data.branch), toText(data.itemName), toText(data.category),
-    Number(data.qty) || 0, toText(data.unit), toText(data.note), toText(data.staff), toThaiClock(ts), kind, itemType
-  ]]);
+  const at = new Date(ts).getTime();
+  if (data.timestamp && Number.isFinite(at)) {
+    if (at > Date.now() + 10 * 60e3) return { success: false, error: 'วันเวลาที่เลือกยังไม่ถึง' };
+    if (at < Date.now() - (BACKDATE_DAYS + 1) * 86400e3) return { success: false, error: `ลงย้อนหลังได้ไม่เกิน ${BACKDATE_DAYS} วัน` };
+  }
+  const itemType = ['ingredient', 'prep'].includes(data.itemType) ? data.itemType : 'menu';   // prep = รายการเตรียมที่ตั้งในหลังบ้าน
+  const row = [ts, toText(data.branch), toText(data.itemName), toText(data.category),
+    Number(data.qty) || 0, toText(data.unit), toText(data.note), toText(data.staff), toThaiClock(ts), kind, itemType];
+  const cols = ['timestamp','branch','itemName','category','qty','unit','note','staff','TsLocal','kind','itemType'];
+  // SourceCode = รหัสเมนู Office ของรายการเตรียม (ใช้คิดวัตถุดิบตามสูตรในรายงาน) · ยังไม่ได้รัน sql:init = บันทึกแบบเดิม
+  const code = toText(data.sourceCode);
+  if (code) await insertRows('Waste', [...cols, 'SourceCode'], [[...row, code.slice(0, 60)]]).catch(() => insertRows('Waste', cols, [row]));
+  else await insertRows('Waste', cols, [row]);
   return { success: true };
 }
 
 export const saveWasteRecord = (data) => saveKitchenLog(data, 'waste');
-export const savePrepRecord = (data) => saveKitchenLog(data, 'prep');
 export const saveStockCount = (data) => saveKitchenLog(data, 'count');
-
-// ══════════════════════════════════════════════════════════════════════
-// เสน่ห์: ลูกค้าสั่งก่อน จ่ายทีหลัง (หน้าลูกค้าสแกน QR สั่งเอง)
-// ══════════════════════════════════════════════════════════════════════
-// 1) kioskOrder        ลูกค้ากด "ยืนยันสั่งอาหาร" → ลงรายการโต๊ะ (ยังไม่จ่าย) ทำเครื่องหมายว่ายังไม่พิมพ์ใบครัว
-// 2) claimKioskTickets หน้าขายของสาขาดึงรอบที่ยังไม่พิมพ์ใบครัวไปพิมพ์ (เครื่องเดียวได้ไป ไม่พิมพ์ซ้ำ)
-// 3) kioskPaymentRequest (payLater) → พนักงานยืนยันยอด → settleTableBill ออกบิลจากรายการในโต๊ะ ปิดบิล
-
-const KIOSK_BY = 'Self-Order';
-
-// รอบที่สั่งเข้าโต๊ะ — sessionId เดิมส่งซ้ำ (เน็ตหลุดแล้วกดใหม่) ไม่ลงซ้ำ
-export async function kioskOrder(data) {
-  const tableNumber = String(data.tableNumber || '').trim().slice(0, 50);
-  const sessionId = String(data.sessionId || '').trim().slice(0, 80);
-  const items = Array.isArray(data.items) ? data.items.slice(0, 100) : [];
-  if (!tableNumber) return { success: false, error: 'ไม่พบเลขโต๊ะ' };
-  if (!sessionId) return { success: false, error: 'ไม่มีรหัสรายการ' };
-  if (items.length === 0) return { success: false, error: 'ไม่มีรายการอาหาร' };
-  const branchId = await branchForWrite(data);
-  const timestamp = data.timestamp || thaiTimeISO();
-  return await withTransaction(async (runner) => {
-    await lockKey(runner, 'kiosk-order:' + sessionId);
-    const dup = await runner(`SELECT 1 AS n FROM dbo.TableOrders WHERE SessionId = @s LIMIT 1`, { s: sessionId });
-    if (dup.recordset.length) return { success: true, sessionId, duplicate: true };
-    const rows = items.map(item => [
-      tableNumber, sessionId, (item.food && item.food.name) || '', (item.food && item.food.nameEn) || '',
-      Number(item.food && item.food.price) || 0, Number(item.quantity) || 1,
-      itemOptionText(item), timestamp, 'pending', KIOSK_BY, branchId, 0
-    ]);
-    await insertRows('TableOrders', [...TABLE_COLS, 'KitchenPrinted'], rows, runner);
-    return { success: true, sessionId };
-  });
-}
-
-// หน้าขาย: รอบที่ลูกค้าสั่งผ่าน QR แต่ยังไม่พิมพ์ใบครัว — จองไว้ให้เครื่องที่ถามก่อน แล้วคืนรายการไปพิมพ์
-export async function claimKioskTickets(data) {
-  const branchId = await branchForWrite(data);
-  const res = await query(
-    `UPDATE dbo.TableOrders SET KitchenPrinted = 1
-      WHERE RowId IN (SELECT RowId FROM dbo.TableOrders
-                       WHERE KitchenPrinted = 0 AND ISNULL(BranchId, '') = ISNULL(@b, '')
-                       ORDER BY RowId LIMIT 200 FOR UPDATE SKIP LOCKED)
-      RETURNING RowId, TableNumber, SessionId, ItemName, ItemNameEn, ItemPrice, Quantity, [Options], [Timestamp]`,
-    { b: branchId });
-  const rounds = new Map();
-  for (const r of res.recordset.sort((a, b) => a.RowId - b.RowId)) {
-    const key = String(r.SessionId);
-    if (!rounds.has(key)) rounds.set(key, { sessionId: key, tableNumber: r.TableNumber, timestamp: r.Timestamp, items: [] });
-    rounds.get(key).items.push({ name: r.ItemName || '', nameEn: r.ItemNameEn || '', price: Number(r.ItemPrice) || 0, qty: Number(r.Quantity) || 1, options: r.Options || '' });
-  }
-  return { success: true, rounds: [...rounds.values()] };
-}
-
-// พิมพ์ใบครัวไม่สำเร็จ → คืนให้เครื่องอื่น/รอบถัดไปพิมพ์ใหม่
-export async function releaseKioskTickets(data) {
-  const ids = (Array.isArray(data.sessionIds) ? data.sessionIds : []).map(String).filter(Boolean).slice(0, 50);
-  if (!ids.length) return { success: true, released: 0 };
-  const params = {};
-  const names = ids.map((id, i) => { params[`s${i}`] = id; return `@s${i}`; });
-  const res = await query(`UPDATE dbo.TableOrders SET KitchenPrinted = 0 WHERE KitchenPrinted = 1 AND ISNULL([Status], '') <> 'paid' AND SessionId IN (${names.join(', ')})`, params);
-  return { success: true, released: res.rowsAffected[0] };
-}
-
-// รายการค้างจ่ายของโต๊ะ (ทุกเครื่องในโต๊ะเดียวกัน) — ใช้ทั้งตอนลูกค้าขอชำระ และตอนพนักงานยืนยัน
-export async function unpaidTableRows(runner, branchId, tableNumber) {
-  const res = await runner(
-    `SELECT RowId, SessionId, ItemName, ItemNameEn, ItemPrice, Quantity, [Options], [Timestamp], RecordedBy FROM dbo.TableOrders
-      WHERE TableNumber = @t AND ISNULL([Status], '') <> 'paid' AND ISNULL(BranchId, '') = ISNULL(@b, '')
-      ORDER BY RowId ASC`,
-    { t: String(tableNumber || ''), b: branchId });
-  return res.recordset;
-}
-export const rowsTotal = (rows) => Math.round(rows.reduce((s, r) => s + (Number(r.ItemPrice) || 0) * (Number(r.Quantity) || 1), 0) * 100) / 100;
-
-// พนักงานยืนยันยอดโอนของบิลโต๊ะ → ออกเลขบิล + ลงบิล/ยอดชำระ + ทำเครื่องหมายรายการในโต๊ะว่าจ่ายแล้ว (ทรานแซกชันเดียว)
-//   rowIds = รายการที่ลูกค้าเห็นตอนกดชำระ (ของที่สั่งเพิ่มหลังจากนั้นยังค้างในโต๊ะ ไม่ถูกปิดไปด้วย)
-export async function settleTableBill({ branchId, tableNumber, rowIds, total, paymentMethod, memberId }) {
-  const prefix = await branchBillPrefix(query, branchId);
-  const time = thaiTimeISO();
-  const result = await withTransaction(async (runner) => {
-    // ยืนยันซ้ำไม่ได้อยู่แล้ว: respondKioskPayment จองรายการ (pending → approving) ก่อนเรียกตรงนี้
-    await lockBill(runner, prefix);
-    const want = new Set((rowIds || []).map(Number));
-    const rows = (await unpaidTableRows(runner, branchId, tableNumber)).filter(r => !want.size || want.has(Number(r.RowId)));
-    if (!rows.length) return { success: false, error: 'ไม่พบรายการค้างจ่ายของโต๊ะนี้ (อาจปิดบิลไปแล้ว)' };
-    const orderNo = await nextOrderNumber(runner, prefix);
-    const grand = Number(total) > 0 ? Math.round(Number(total) * 100) / 100 : rowsTotal(rows);
-    const name = `โต๊ะ ${tableNumber} (สั่งเอง)`;
-    const addr = `โต๊ะ ${tableNumber}`;
-    const tsLocal = toThaiClock(time);
-    const orderRows = [];
-    for (const r of rows) {
-      const qty = Number(r.Quantity) || 1;
-      // ครัวทำไปแล้วตอนลูกค้าสั่ง → บิลนี้ไม่ต้องขึ้นจอครัวซ้ำ
-      orderRows.push([time, orderNo, name, addr, r.ItemName || '', 'ทานที่ร้าน', (Number(r.ItemPrice) || 0) * qty, grand, 'Completed', r.Timestamp || time, time, KIOSK_BY, qty, tsLocal, branchId]);
-      const opt = String(r.Options || '').split(' | ')[0].trim();
-      if (opt) orderRows.push([time, orderNo, name, addr, '↳ ' + opt, 'ทานที่ร้าน', 0, grand, 'Completed', r.Timestamp || time, time, KIOSK_BY, null, tsLocal, branchId]);
-    }
-    await insertRows('Orders', ORDER_INSERT_COLS, orderRows, runner);
-    const shiftId = await openShiftId(runner);
-    await insertRows('PaymentSummary', PAYMENT_COLS, [[time, orderNo, String(tableNumber), paymentMethod || 'เงินโอน (QR พนักงานยืนยัน)', grand, KIOSK_BY, shiftId, null, branchId]], runner);
-    const params = { no: '💳 ชำระแล้ว ' + orderNo };
-    const names = rows.map((r, i) => { params[`r${i}`] = r.RowId; return `@r${i}`; });
-    await runner(
-      `UPDATE dbo.TableOrders SET [Status] = 'paid', KitchenPrinted = CASE WHEN KitchenPrinted = 0 THEN 1 ELSE KitchenPrinted END,
-              [Options] = CASE WHEN ISNULL([Options], '') = '' THEN @no ELSE [Options] || ' | ' || @no END
-        WHERE RowId IN (${names.join(', ')})`, params);
-    await queueBill(runner, branchId, billPayload({
-      orderNumber: orderNo, memberId, paidTotal: grand, channel: 'kiosk',
-      rows: rows.map(r => ({ name: r.ItemName || '', price: (Number(r.ItemPrice) || 0) * (Number(r.Quantity) || 1), qty: Number(r.Quantity) || 1 }))
-    }));
-    return { success: true, orderNumber: orderNo, total: grand, items: rows };
-  });
-  if (result.success) sendBillNow(branchId, result.orderNumber).then(() => flushCrmQueue()).catch(() => {});
-  return result;
-}

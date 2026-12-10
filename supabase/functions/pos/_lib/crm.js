@@ -1,16 +1,18 @@
-// เชื่อมระบบสมาชิก (CRM: crm.naraipizzeria.com)
+// เชื่อมระบบสมาชิก (CRM: crm.example.com)
 //   - ค้นหาสมาชิกตอนปิดบิล (สแกน QR บัตรสมาชิก / พิมพ์เบอร์ / เลขสมาชิก)
 //   - ส่งบิลที่ชำระแล้วไปให้แต้ม (ทุกบิล รวมบิลที่ไม่ใช่สมาชิก เพื่อให้ CRM รู้สัดส่วนยอดขายสมาชิก)
 //
 // เรียก CRM จากเซิร์ฟเวอร์ API เท่านั้น — กุญแจ CRM อยู่ใน .env ของเครื่องนี้ ไม่เคยถูกส่งไปที่หน้าเว็บ
 // ตั้งค่าใน .env:
-//   CRM_URL=https://crm.naraipizzeria.com
+//   CRM_URL=https://crm.example.com
 //   CRM_KEYS={"XUM":"crm_xxx"}        กุญแจเครื่อง POS ของแต่ละสาขา (ออกจากเครื่อง CRM: scripts/manage.js pos-key <สาขา>)
+//                                     ทางใหม่: หลังบ้าน > สาขา > เชื่อมระบบสมาชิก (เก็บใน Settings 'crm_branch_keys' ใช้แทน .env ได้ ไม่ต้องรีสตาร์ท)
 //   CRM_ACCESS_CLIENT_ID / CRM_ACCESS_CLIENT_SECRET   Service Token ของ Cloudflare Access (ถ้า CRM อยู่หลัง Access)
 // ไม่ตั้ง CRM_URL = ปิดการเชื่อมทั้งหมด POS ทำงานเหมือนเดิมทุกอย่าง
 import crypto from 'node:crypto';
 import { getMemberMenuSettings } from './memberMenu.js';
 import { query } from './db.js';
+import { getBranchAliases } from './branch.js';
 import { env } from './env.js';
 
 const TIMEOUT_MS = 6000;
@@ -18,20 +20,79 @@ const MAX_ATTEMPTS = 200;            // ราว 2-3 วันเมื่อ�
 const MEMBER_ID = /^MB-\d{7}$/;
 
 const base = () => String(env('CRM_URL') || '').trim().replace(/\/+$/, '');
-let keysCache = null;
-function keys() {
-  if (keysCache) return keysCache;
-  try { keysCache = JSON.parse(env('CRM_KEYS') || '{}') || {}; } catch { keysCache = {}; console.error('[crm] CRM_KEYS ไม่ใช่ JSON ที่ถูกต้อง'); }
-  return keysCache;
+let envCache = null;
+function envKeys() {
+  if (envCache) return envCache;
+  try { envCache = JSON.parse(env('CRM_KEYS') || '{}') || {}; } catch { envCache = {}; console.error('[crm] CRM_KEYS ไม่ใช่ JSON ที่ถูกต้อง'); }
+  return envCache;
 }
+// กุญแจที่วางจากหลังบ้าน (Settings 'crm_branch_keys' = { "HL04": { key, tail, savedAt, savedBy, testedAt, crmBranch, crmBranchName } })
+// ไม่เคยส่งตัวกุญแจกลับไปหน้าเว็บ · ทับกุญแจใน .env ของรหัสสาขาเดียวกัน
+const DB_KEYS = 'crm_branch_keys';
+let dbKeys = {};
+async function readDbKeys() {
+  try {
+    const r = await query(`SELECT [value] FROM dbo.Settings WHERE [key] = '${DB_KEYS}'`);
+    const raw = r.recordset.length ? JSON.parse(r.recordset[0].value || '{}') : {};
+    const out = {};
+    for (const [id, v] of Object.entries(raw || {})) if (id && v && typeof v.key === 'string' && v.key) out[id] = v;
+    return out;
+  } catch { return null; }
+}
+const refreshDbKeys = () => readDbKeys().then(m => { if (m) dbKeys = m; }).catch(() => {});
+async function writeDbKeys(map) {
+  const value = JSON.stringify(map);
+  const r = await query(`UPDATE dbo.Settings SET [value] = @value WHERE [key] = '${DB_KEYS}'`, { value });
+  if (!r.rowsAffected[0]) await query(`INSERT INTO dbo.Settings ([key], [value]) VALUES ('${DB_KEYS}', @value)`, { value });
+  dbKeys = map;
+}
+// รวมกุญแจ .env + หลังบ้าน (หลังบ้านชนะเมื่อรหัสสาขาเดียวกัน ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+function keys() {
+  const all = { ...envKeys() };
+  for (const [id, v] of Object.entries(dbKeys)) {
+    for (const k of Object.keys(all)) if (k !== '*' && k.toLowerCase() === id.toLowerCase()) delete all[k];
+    all[id] = v.key;
+  }
+  return all;
+}
+// รหัสสาขาเดิม → สาขาจริง (หลังบ้าน > สาขา > รหัสสาขาเดิม เช่น admin → UHC) — โหลดเก็บไว้ ใช้ตอนหากุญแจ
+let aliasMap = {};
+const refreshAliases = () => getBranchAliases().then(m => { aliasMap = m || {}; }).catch(() => {});
+refreshAliases();
+refreshDbKeys();
+const aliasTimer = setInterval(() => { refreshAliases(); refreshDbKeys(); }, 60 * 1000);
+if (aliasTimer.unref) aliasTimer.unref();
+
 // กุญแจของสาขา · มีสาขาเดียวใส่ "*" แทนรหัสสาขาได้
-const keyFor = (branchId) => keys()[String(branchId || '')] || keys()['*'] || '';
+// ไม่มีกุญแจของรหัสนี้ตรง ๆ → ลองตัวพิมพ์เล็ก/ใหญ่ไม่ตรงกัน → กุญแจของรหัสสาขาเดิมที่ชี้มาที่สาขานี้
+// (เปลี่ยนรหัสสาขา admin เป็น UHC แล้ว CRM_KEYS ใน .env ยังเป็น "admin" — ใช้กุญแจเดิมไปก่อนได้)
+// คืน { key, source: 'db' | 'env' | 'alias' | 'star' | 'none', name } — name = รหัสใน .env ที่ใช้ (กรณี alias)
+function keySource(branchId) {
+  const all = keys();
+  const id = String(branchId || '');
+  const lower = id.toLowerCase();
+  const src = (name) => (Object.keys(dbKeys).some(k => k.toLowerCase() === name.toLowerCase()) ? 'db' : 'env');
+  if (id && all[id]) return { key: all[id], source: src(id), name: id };
+  const byName = (name) => Object.keys(all).find(k => k !== '*' && k.toLowerCase() === name);
+  if (lower) {
+    const same = byName(lower);
+    if (same) return { key: all[same], source: src(same), name: same };
+    for (const [oldId, newId] of Object.entries(aliasMap)) {
+      if (String(newId).toLowerCase() !== lower) continue;
+      const old = byName(String(oldId).toLowerCase());
+      if (old) return { key: all[old], source: 'alias', name: old };
+    }
+  }
+  if (all['*']) return { key: all['*'], source: 'star', name: '*' };
+  return { key: '', source: 'none', name: '' };
+}
+const keyFor = (branchId) => keySource(branchId).key;
 export const crmEnabled = (branchId) => !!base() && !!keyFor(branchId);
 
 // CRM ไม่ตอบเมื่อไม่นานนี้ → ไม่รอส่งตอนปิดบิล (ไม่ให้แคชเชียร์ต้องรอทุกบิลตอนเน็ตล่ม) ปล่อยให้คิวส่งซ้ำแทน
 let downUntil = 0;
-async function call(path, body, branchId, timeoutMs = TIMEOUT_MS) {
-  const headers = { 'content-type': 'application/json', 'x-api-key': keyFor(branchId) };
+async function call(path, body, branchId, timeoutMs = TIMEOUT_MS, keyOverride = '') {
+  const headers = { 'content-type': 'application/json', 'x-api-key': keyOverride || keyFor(branchId) };
   if (env('CRM_ACCESS_CLIENT_ID')) {
     headers['CF-Access-Client-Id'] = env('CRM_ACCESS_CLIENT_ID');
     headers['CF-Access-Client-Secret'] = env('CRM_ACCESS_CLIENT_SECRET') || '';
@@ -265,7 +326,15 @@ export function billPayload({ orderNumber, memberId, rows, paidTotal, storeDisco
 }
 
 // คิวในตาราง CrmBills — ฐานข้อมูลที่ยังไม่ได้รัน sql:init ไม่มีตารางนี้ ถือว่าปิดการเชื่อมไว้ก่อน
-async function hasTable() { return true; }   // Supabase: สร้างตารางไว้แล้ว
+let tableReady = false;
+async function hasTable() {
+  if (tableReady) return true;
+  try {
+    const res = await query(`SELECT OBJECT_ID('dbo.CrmBills', 'U') AS id`);
+    tableReady = !!(res.recordset[0] && res.recordset[0].id);
+  } catch { /* ยังไม่มี */ }
+  return tableReady;
+}
 
 // เรียกในทรานแซกชันเดียวกับบันทึกบิล — บิลกับคิวเกิดพร้อมกันเสมอ
 export async function queueBill(runner, branchId, payload) {
@@ -290,13 +359,16 @@ async function sendRow(row, timeoutMs) {
   }
   if (r.ok) {
     const d = r.data;
-    await query(`UPDATE dbo.CrmBills SET [Status] = 'sent', SentAt = SYSUTCDATETIME(), Attempts = Attempts + 1, Points = @pts, Balance = @bal, LastError = @note WHERE RowId = @id`,
-      { id: row.RowId, pts: d.points ?? null, bal: d.balance ?? null, note: r.note || null });
+    const upd = await query(`UPDATE dbo.CrmBills SET [Status] = 'sent', SentAt = SYSUTCDATETIME(), Attempts = Attempts + 1, Points = @pts, Balance = @bal, LastError = @note
+                               WHERE RowId = @id AND [Status] = 'pending' AND PayloadJson = @pj`,
+      { id: row.RowId, pts: d.points ?? null, bal: d.balance ?? null, note: r.note || null, pj: row.PayloadJson });
+    // บิลถูกยกเลิก/แก้ไขระหว่างกำลังส่ง แต่ CRM รับบิลแบบเดิมไปแล้ว → ต้องส่งคืนเงินตามไป
+    if (!upd.rowsAffected[0]) await afterStaleSend(row, d);
     return { sent: true, points: d.points ?? 0, balance: d.balance ?? null, duplicate: !!d.duplicate };
   }
   const attempts = row.Attempts + 1;
   const giveUp = !r.retry || attempts >= MAX_ATTEMPTS;
-  await query(`UPDATE dbo.CrmBills SET [Status] = @st, Attempts = @a, LastError = @e, NextAttempt = SYSUTCDATETIME() + make_interval(secs => CAST(@wait AS double precision)) WHERE RowId = @id`,
+  await query(`UPDATE dbo.CrmBills SET [Status] = @st, Attempts = @a, LastError = @e, NextAttempt = DATEADD(SECOND, @wait, SYSUTCDATETIME()) WHERE RowId = @id AND [Status] = 'pending'`,
     { id: row.RowId, st: giveUp ? 'failed' : 'pending', a: attempts, e: String(r.error || '').slice(0, 500), wait: backoffSeconds(attempts) });
   return { sent: false, error: r.error };
 }
@@ -325,13 +397,14 @@ export async function flushCrmQueue(limit = 20) {
   flushing = true;
   let n = 0;
   try {
-    const res = await query(`SELECT * FROM dbo.CrmBills WHERE [Status] = 'pending' AND NextAttempt <= SYSUTCDATETIME() ORDER BY RowId LIMIT ${Math.max(1, Math.min(100, limit))}`);
+    const res = await query(`SELECT TOP (${Math.max(1, Math.min(100, limit))}) * FROM dbo.CrmBills WHERE [Status] = 'pending' AND NextAttempt <= SYSUTCDATETIME() ORDER BY RowId`);
     for (const row of res.recordset) {
       if (!crmEnabled(row.BranchId)) continue;
       const r = await sendRow(row);
       if (r.sent) n++;
       else if (/ต่อระบบสมาชิกไม่ได้|ไม่ตอบ/.test(r.error || '')) break;   // CRM ล่มทั้งระบบ ไม่ต้องไล่ส่งใบที่เหลือ
     }
+    n += await flushVoids(limit);
   } catch (err) {
     console.error('[crm] flush', err);
   } finally {
@@ -345,6 +418,173 @@ export async function crmStatus() {
   const out = { enabled: !!base(), url: base(), branches: Object.keys(keys()) };
   if (!(await hasTable())) return { ...out, queue: null, note: 'ยังไม่ได้รัน npm run sql:init (ไม่มีตาราง CrmBills)' };
   const res = await query(`SELECT [Status] AS s, COUNT(*) AS n FROM dbo.CrmBills GROUP BY [Status]`);
-  const failed = await query(`SELECT BranchId, OrderNumber, MemberId, Attempts, LastError, CreatedAt FROM dbo.CrmBills WHERE [Status] <> 'sent' ORDER BY RowId DESC LIMIT 20`);
+  const failed = await query(`SELECT TOP (20) BranchId, OrderNumber, MemberId, Attempts, LastError, CreatedAt FROM dbo.CrmBills WHERE [Status] <> 'sent' ORDER BY RowId DESC`);
   return { ...out, queue: Object.fromEntries(res.recordset.map((r) => [r.s, r.n])), notSent: failed.recordset };
+}
+
+// CRM รับบิลแบบเดิม ขณะที่ในเครื่องบิลถูกยกเลิก/แก้ไขไปแล้ว → ปิดแถวคิวเป็น sent แล้วตั้งคืนเงินตามไป
+async function afterStaleSend(row, d) {
+  const cur = (await query(`SELECT [Status], PayloadJson FROM dbo.CrmBills WHERE RowId = @id`, { id: row.RowId })).recordset[0];
+  await query(`UPDATE dbo.CrmBills SET [Status] = 'sent', SentAt = SYSUTCDATETIME(), Points = @pts, Balance = @bal WHERE RowId = @id`,
+    { id: row.RowId, pts: d.points ?? null, bal: d.balance ?? null });
+  if (!cur) return;
+  if (cur.Status === 'cancelled') {
+    await query(`UPDATE dbo.BillVoids SET CrmStatus = 'pending', CrmNextAttempt = DATEADD(SECOND, -1, SYSUTCDATETIME()) WHERE OrderNumber = @o AND CrmStatus = 'none'`,
+      { o: row.OrderNumber }).catch(() => {});
+    return;
+  }
+  // แก้ไขบิลระหว่างส่ง: CRM ได้ยอดเดิม ในเครื่องเป็นยอดใหม่ → คืนส่วนต่างผ่านการแก้ไขครั้งล่าสุด
+  let sentTotal = 0; let nowTotal = 0;
+  try { sentTotal = Number(JSON.parse(row.PayloadJson).paidTotal) || 0; nowTotal = Number(JSON.parse(cur.PayloadJson).paidTotal) || 0; } catch { return; }
+  const diff = Math.round((sentTotal - nowTotal) * 100) / 100;
+  if (diff > 0.005) {
+    await query(`UPDATE dbo.BillEdits SET CrmStatus = 'pending', CrmAmount = @a, CrmNextAttempt = DATEADD(SECOND, -1, SYSUTCDATETIME())
+                 WHERE RowId = (SELECT MAX(RowId) FROM dbo.BillEdits WHERE OrderNumber = @o) AND CrmStatus = 'none'`, { o: row.OrderNumber, a: diff }).catch(() => {});
+  }
+}
+
+// ── ยกเลิก/แก้ไขบิลที่ถึง CRM แล้ว: ขอคืนเงิน (หักแต้มคืน · ยกเลิกทั้งบิลคืนคูปอง/Voucher ด้วย) ──
+// คิวอยู่ในตาราง BillVoids (ทั้งบิล) และ BillEdits (คืนส่วนต่าง) · CrmStatus: none / pending / sent / failed
+// CRM กันซ้ำด้วยเลขคืนเงิน VOID-<เลขบิล> / EDIT-<เลขบิล>-<ครั้งที่> จึงส่งซ้ำได้ไม่หักแต้มซ้ำ
+const ADJUST = {
+  BillVoids: (v) => ({ posRefundId: 'VOID-' + v.OrderNumber, by: v.VoidedBy }),
+  BillEdits: (v) => ({ posRefundId: 'EDIT-' + v.OrderNumber + '-' + v.EditNo, amount: Number(v.CrmAmount) || 0, by: v.EditedBy })
+};
+async function sendAdjustRow(table, v, timeoutMs) {
+  const bill = (await query(`SELECT TOP (1) BranchId FROM dbo.CrmBills WHERE OrderNumber = @o`, { o: v.OrderNumber })).recordset[0];
+  const branchId = (bill && bill.BranchId) || v.BranchId;
+  const a = ADJUST[table](v);
+  const body = { posBillId: v.OrderNumber, posRefundId: a.posRefundId, reason: v.Reason, staffId: a.by || undefined };
+  if (a.amount !== undefined) body.amount = a.amount;
+  const r = await call('/api/pos/refunds', body, branchId, timeoutMs);
+  // ไม่มีบิลใน CRM / CRM คืนเงินบิลนี้ไปแล้ว = ไม่มีอะไรต้องทำต่อ
+  const nothingLeft = !r.ok && (r.code === 'not_found' || r.code === 'already_refunded');
+  if (r.ok || nothingLeft) {
+    const pts = r.ok ? (r.data.pointsReversed ?? 0) : 0;
+    await query(`UPDATE dbo.${table} SET CrmStatus = 'sent', CrmAttempts = CrmAttempts + 1, PointsReversed = @p, CrmError = @e WHERE RowId = @id`,
+      { id: v.RowId, p: pts, e: nothingLeft ? String(r.error || '').slice(0, 500) : null });
+    return { status: 'sent', pointsReversed: pts };
+  }
+  const attempts = v.CrmAttempts + 1;
+  const giveUp = !r.retry || attempts >= MAX_ATTEMPTS;
+  await query(`UPDATE dbo.${table} SET CrmStatus = @st, CrmAttempts = @a, CrmError = @e, CrmNextAttempt = DATEADD(SECOND, @wait, SYSUTCDATETIME()) WHERE RowId = @id`,
+    { id: v.RowId, st: giveUp ? 'failed' : 'pending', a: attempts, e: String(r.error || '').slice(0, 500), wait: backoffSeconds(attempts) });
+  return { status: giveUp ? 'failed' : 'pending', error: r.error };
+}
+
+const adjustReady = {};
+async function hasAdjustTable(table) {
+  if (adjustReady[table]) return true;
+  try { adjustReady[table] = !!(await query(`SELECT OBJECT_ID('dbo.${table}', 'U') AS id`)).recordset[0].id; } catch { /* ยังไม่มี */ }
+  return !!adjustReady[table];
+}
+
+// ส่งทันทีตอนกดยกเลิก/แก้ไข (รอไม่เกิน 3.5 วินาที) · ไม่สำเร็จ = อยู่ในคิวส่งซ้ำ
+async function sendAdjustNow(table, where, params) {
+  try {
+    if (!base()) return null;
+    const v = (await query(`SELECT * FROM dbo.${table} WHERE ${where} AND CrmStatus = 'pending'`, params)).recordset[0];
+    if (!v) return null;
+    if (Date.now() < downUntil) return { status: 'pending', error: 'ระบบสมาชิกไม่ตอบ จะส่งหักแต้มคืนให้อัตโนมัติภายหลัง' };
+    return await sendAdjustRow(table, v, 3500);
+  } catch (err) {
+    console.error('[crm] sendAdjustNow', err);
+    return { status: 'pending', error: String(err.message || err) };
+  }
+}
+export const sendVoidNow = (orderNumber) => sendAdjustNow('BillVoids', 'OrderNumber = @o', { o: orderNumber });
+export const sendEditNow = (orderNumber, editNo) => sendAdjustNow('BillEdits', 'OrderNumber = @o AND EditNo = @e', { o: orderNumber, e: Number(editNo) });
+
+async function flushVoids(limit) {
+  let n = 0;
+  // ยกเลิกทั้งบิลก่อน แล้วค่อยคืนส่วนต่างจากการแก้ไข (ถ้าบิลถูกยกเลิกไปแล้ว CRM ตอบ already_refunded = จบ)
+  for (const table of ['BillVoids', 'BillEdits']) {
+    if (!(await hasAdjustTable(table))) continue;
+    const res = await query(`SELECT TOP (${Math.max(1, Math.min(100, limit))}) * FROM dbo.${table} WHERE CrmStatus = 'pending' AND CrmNextAttempt <= SYSUTCDATETIME() ORDER BY RowId`);
+    for (const v of res.recordset) {
+      const r = await sendAdjustRow(table, v);
+      if (r.status === 'sent') n++;
+      else if (/ต่อระบบสมาชิกไม่ได้|ไม่ตอบ/.test(r.error || '')) return n;
+    }
+  }
+  return n;
+}
+
+// ── หลังบ้าน > สาขา > เชื่อมระบบสมาชิก: วาง/ทดสอบ/ลบกุญแจ POS ของแต่ละสาขา (แอดมินสำนักงานใหญ่) ──
+const tail = (k) => (k ? String(k).slice(-4) : '');
+const sameId = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+async function userName(u) {
+  const id = u && (u.uid || u.id);
+  if (!id) return '';
+  try { const r = await query(`SELECT username FROM dbo.Users WHERE CAST(id AS NVARCHAR(60)) = @id`, { id: String(id) }); return (r.recordset[0] && r.recordset[0].username) || String(id); } catch { return String(id); }
+}
+const KEY_RE = /^crm_[A-Za-z0-9_-]{20,}$/;
+
+async function whoami(key) {
+  const r = await call('/api/pos/whoami', {}, '', 10000, key);
+  if (r.ok) return r;
+  if (r.status === 401) return { ...r, error: 'กุญแจไม่ถูกต้อง หรือถูกยกเลิกที่หลังบ้าน CRM แล้ว' };
+  if (r.status === 404) return { ...r, error: 'ระบบสมาชิกยังเป็นรุ่นเก่า (ไม่มีคำสั่งตรวจกุญแจ) — อัปเดตเครื่อง CRM ก่อน' };
+  return r;
+}
+
+export async function getCrmKeys() {
+  const fresh = await readDbKeys();
+  if (fresh) dbKeys = fresh;
+  const branches = (await query(`SELECT id, name FROM dbo.Branches ORDER BY id`)).recordset;
+  const list = branches.map((b) => {
+    const id = String(b.id).trim();
+    const k = keySource(id);
+    const d = k.source === 'db' ? dbKeys[k.name] || {} : {};
+    return { id, name: b.name || id, source: k.source, via: k.source === 'alias' ? k.name : '', tail: tail(k.key),
+      savedAt: d.savedAt || null, savedBy: d.savedBy || '', testedAt: d.testedAt || null, crmBranch: d.crmBranch || '', crmBranchName: d.crmBranchName || '' };
+  });
+  return { success: true, enabled: !!base(), url: base(), branches: list };
+}
+
+export async function saveCrmKey(data, user) {
+  const branchId = String(data?.branchId || '').trim();
+  const key = String(data?.key || '').trim().replace(/\s+/g, '');
+  if (!base()) return { success: false, error: 'ยังไม่ได้ตั้ง CRM_URL ใน .env ของเครื่อง API' };
+  const br = (await query(`SELECT id, name FROM dbo.Branches WHERE id = @id`, { id: branchId })).recordset[0];
+  if (!br) return { success: false, error: `ไม่พบสาขา "${branchId}"` };
+  if (!KEY_RE.test(key)) return { success: false, error: 'กุญแจไม่ถูกรูปแบบ (ต้องขึ้นต้นด้วย crm_ คัดลอกจากหลังบ้าน CRM ให้ครบ)' };
+  const r = await whoami(key);
+  if (!r.ok) return { success: false, error: r.error };
+  const d = r.data || {};
+  if (!sameId(d.branchId, br.id)) return { success: false, error: `กุญแจนี้เป็นของสาขา ${d.branchId}${d.branchName ? ' ' + d.branchName : ''} ไม่ใช่ ${br.id} — ไม่ได้บันทึก` };
+  const fresh = (await readDbKeys()) || { ...dbKeys };
+  for (const k of Object.keys(fresh)) if (sameId(k, br.id)) delete fresh[k];
+  const now = new Date().toISOString();
+  fresh[String(br.id).trim()] = { key, tail: tail(key), savedAt: now, savedBy: await userName(user), testedAt: now, crmBranch: d.branchId, crmBranchName: d.branchName || '' };
+  await writeDbKeys(fresh);
+  if (!menuSent.at) syncMenuToCrm().catch(() => {});
+  return { success: true, branchId: br.id, crmBranch: d.branchId, crmBranchName: d.branchName || '', tail: tail(key), active: d.active !== false, earnEnabled: d.earnEnabled !== false };
+}
+
+export async function testCrmKey(data) {
+  const branchId = String(data?.branchId || '').trim();
+  if (!base()) return { success: false, error: 'ยังไม่ได้ตั้ง CRM_URL ใน .env ของเครื่อง API' };
+  const k = keySource(branchId);
+  if (!k.key) return { success: false, error: 'สาขานี้ยังไม่มีกุญแจ' };
+  const r = await whoami(k.key);
+  if (!r.ok) return { success: false, source: k.source, error: r.error };
+  const d = r.data || {};
+  const match = sameId(d.branchId, branchId);
+  if (k.source === 'db') {
+    const fresh = (await readDbKeys()) || { ...dbKeys };
+    if (fresh[k.name]) { fresh[k.name] = { ...fresh[k.name], testedAt: new Date().toISOString(), crmBranch: d.branchId, crmBranchName: d.branchName || '' }; await writeDbKeys(fresh); }
+  }
+  return { success: true, source: k.source, match, crmBranch: d.branchId, crmBranchName: d.branchName || '', active: d.active !== false, earnEnabled: d.earnEnabled !== false };
+}
+
+export async function deleteCrmKey(data) {
+  const branchId = String(data?.branchId || '').trim();
+  const fresh = (await readDbKeys()) || { ...dbKeys };
+  const hit = Object.keys(fresh).find(k => sameId(k, branchId));
+  if (!hit) return { success: false, error: 'สาขานี้ไม่มีกุญแจที่วางจากหลังบ้าน' };
+  delete fresh[hit];
+  await writeDbKeys(fresh);
+  const after = keySource(branchId);
+  return { success: true, source: after.source };
 }

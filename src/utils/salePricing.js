@@ -23,7 +23,13 @@ export const readTablesConfig = () => {
 
 // ชุดราคาที่ควรใช้เมื่อเลือกโต๊ะนั้น ๆ — โต๊ะแต่ละตัวตั้ง priceTier ไว้ตัวเดียว
 // ยังไม่ได้ตั้งค่าโต๊ะไว้ ให้เดาจากชื่อโต๊ะแทน (Takehome 1 / LineMan / Grab ฯลฯ)
+// ช่องของบิลที่ลูกค้าสแกน QR สั่งกลับบ้าน — ชื่อช่อง = เลขบิลเต็ม เช่น UHC-261206-#052 (api/_lib/write.js TAKEAWAY_QR_ADDR)
+export const isQrTakeawayTable = (name) => /^.+-\d{6}-#\d+$/.test(String(name || '').trim());
+// เลขบิลแบบสั้นที่ใช้เรียกลูกค้า: UHC-261206-#052 → #052
+export const shortBillNo = (no) => { const m = /-(#\d+)$/.exec(String(no || '').trim()); return m ? m[1] : String(no || ''); };
+
 export const priceTypeForTable = (name, configuredTables = []) => {
+  if (isQrTakeawayTable(name)) return 'Takehome';
   const cfg = configuredTables.find(x => sameTable(x.name, name));
   if (cfg) {
     if (cfg.priceTier === 'takehome') return 'Takehome';

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import PrintSteps from '../PrintSteps';
 import PrintServerDownload from './PrintServerDownload';
 import PrintQueuePanel from './PrintQueuePanel';
+import PrintRoutingCheck from './PrintRoutingCheck';
 import { Printer, Save, CheckCircle, XCircle, AlertCircle, Plus, Trash2, Search, RefreshCw, Wifi, Server, Settings2, Copy } from 'lucide-react';
 import {
   checkPrintServer,
@@ -17,14 +18,17 @@ import {
   saveAutoPrint,
   runAutoPrintNow,
   supportsAutoPrint,
-  getReceiptHeader
+  getReceiptHeader,
+  getKitchenAutoPrintStatus
 } from '../../utils/printServer';
+import { effectivePrintStyle } from '../../utils/printerRouting';
 import { API_URL, apiUrlAbsolute } from '../../utils/api';
 
 const PRINTER_TYPES = [
   { value: 'kitchen', label: 'ครัว (Kitchen)' },
   { value: 'bar', label: 'บาร์ (Bar)' },
   { value: 'receipt', label: 'ใบเสร็จ (Receipt)' },
+  { value: 'queue', label: 'บัตรคิว (Queue ticket)' },
   { value: 'other', label: 'อื่นๆ (Other)' },
 ];
 
@@ -36,6 +40,92 @@ const PRINT_MODES = [
 
 // เฉพาะครัวกับบาร์ที่เลือกได้ ใบเสร็จต้องรวมใบเดียวเสมอ
 const CAN_CHOOSE_PRINT_MODE = ['kitchen', 'bar'];
+// เลือกหมวดอาหารได้: ครัว/บาร์ และเครื่องใบเสร็จ (ร้านที่ใช้เครื่องเดียวทั้งใบเสร็จและใบครัว)
+const CAN_CHOOSE_CATEGORIES = ['kitchen', 'bar', 'receipt'];
+
+// ── ขนาดตัวอักษรรายการอาหารของเครื่องนี้ ──
+const FONT_SIZES = [
+  { value: 'normal', label: 'ปกติ', hint: '48 ตัว/บรรทัด (80mm) · ประหยัดกระดาษ' },
+  { value: 'large', label: 'ใหญ่', hint: 'สูง 2 เท่า · อ่านง่ายขึ้น' },
+  { value: 'xlarge', label: 'ใหญ่มาก', hint: 'สูง+กว้าง 2 เท่า · 24 ตัว/บรรทัด' }
+];
+const styleOf = (p) => {
+  const o = p && p.printStyle && typeof p.printStyle === 'object' && !Array.isArray(p.printStyle) ? p.printStyle : {};
+  return { fontSize: FONT_SIZES.some(f => f.value === o.fontSize) ? o.fontSize : 'normal', subLarge: o.subLarge !== false, bold: !!o.bold,
+    font: o.font === 'printer' ? 'printer' : 'kanit' };
+};
+function FontSizePicker({ printer, onChange }) {
+  const st = styleOf(printer);
+  const set = (patch) => onChange({ ...st, ...patch });
+  const isReceipt = printer.type === 'receipt';
+  const isKitchenish = printer.type === 'kitchen' || printer.type === 'bar';
+  const lineStyle = (sub) => {
+    const on = !sub || st.subLarge;
+    const size = on ? st.fontSize : 'normal';
+    return {
+      fontSize: size === 'xlarge' ? '1.25rem' : '0.82rem', lineHeight: 1.35,
+      transform: size === 'large' ? 'scaleY(1.7)' : 'none', transformOrigin: 'top left', marginBottom: size === 'large' ? '0.55em' : 0,
+      fontWeight: on && st.bold ? 800 : 400, paddingLeft: sub ? '1.1rem' : 0, color: '#111'
+    };
+  };
+  return (
+    <div className="admin-form-group" style={{ margin: '0 0 0.75rem 0' }}>
+      {isKitchenish && (
+        <div style={{ marginBottom: '0.6rem' }}>
+          <label style={{ fontSize: '0.8rem', color: '#333333', fontWeight: 600 }}>ฟอนต์ใบครัว/บาร์</label>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.4rem' }}>
+            {[['kanit', 'คณิต (Kanit)', 'พิมพ์เป็นรูป · ตัวหนาชัด อ่านง่าย'], ['printer', 'ฟอนต์ในเครื่องพิมพ์', 'แบบเดิม · พิมพ์เร็วสุด']].map(([v, label, hint]) => {
+              const on = st.font === v;
+              return (
+                <button key={v} type="button" onClick={() => set({ font: v })} aria-pressed={on}
+                  style={{ textAlign: 'left', padding: '0.45rem 0.6rem', borderRadius: 10, cursor: 'pointer', fontFamily: v === 'kanit' ? "'Kanit', inherit" : 'inherit',
+                    border: `2px solid ${on ? '#c8102e' : '#e4e4e4'}`, background: on ? '#fdf2f4' : '#fff' }}>
+                  <b style={{ display: 'block', fontSize: '0.88rem', color: on ? '#a50d25' : '#141414' }}>{label}</b>
+                  <small style={{ fontSize: '0.7rem', color: '#5a5a5a' }}>{hint}</small>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      <label style={{ fontSize: '0.8rem', color: '#333333', fontWeight: 600 }}>ขนาดตัวอักษรรายการอาหาร</label>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 210px', gap: '0.75rem', alignItems: 'start' }}>
+        <div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.4rem' }}>
+            {FONT_SIZES.map(f => {
+              const on = st.fontSize === f.value;
+              return (
+                <button key={f.value} type="button" onClick={() => set({ fontSize: f.value })} aria-pressed={on}
+                  style={{ textAlign: 'left', padding: '0.45rem 0.6rem', borderRadius: 10, cursor: 'pointer', fontFamily: 'inherit',
+                    border: `2px solid ${on ? '#c8102e' : '#e4e4e4'}`, background: on ? '#fdf2f4' : '#fff' }}>
+                  <b style={{ display: 'block', fontSize: '0.88rem', color: on ? '#a50d25' : '#141414' }}>{f.label}</b>
+                  <small style={{ fontSize: '0.7rem', color: '#5a5a5a' }}>{f.hint}</small>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginTop: '0.45rem', fontSize: '0.8rem', color: '#333333' }}>
+            <label style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', cursor: 'pointer' }}>
+              <input type="checkbox" checked={st.subLarge} onChange={e => set({ subLarge: e.target.checked })} /> ตัวเลือก/ท็อปปิ้งใหญ่ตามด้วย
+            </label>
+            <label style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center', cursor: 'pointer' }}>
+              <input type="checkbox" checked={st.bold} onChange={e => set({ bold: e.target.checked })} /> ตัวหนา
+            </label>
+          </div>
+          <div style={{ fontSize: '0.74rem', color: '#5a5a5a', marginTop: '0.3rem', lineHeight: 1.45 }}>
+            ใช้กับใบที่ออกเครื่องนี้เท่านั้น · หัวใบ (ทานที่ร้าน/โต๊ะ){isReceipt ? ' และยอดสุทธิ' : ''} ตัวใหญ่เหมือนเดิม · กด "ทดสอบพิมพ์" ดูของจริงได้
+          </div>
+        </div>
+        <div style={{ background: '#fff', border: '1px solid #e5e7eb', boxShadow: '0 2px 8px #0001', padding: '0.5rem 0.6rem', fontFamily: 'Tahoma, sans-serif', overflow: 'hidden' }} aria-label="ตัวอย่าง">
+          <div style={{ fontSize: '0.66rem', color: '#7a7a7a', marginBottom: '0.2rem' }}>ตัวอย่าง</div>
+          <div style={lineStyle(false)}>2x สินค้าตัวอย่าง</div>
+          <div style={lineStyle(true)}>↳ พิเศษ</div>
+          <div style={lineStyle(false)}>1x ชาเย็น</div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const DEFAULT_PRINTER = (ip = '') => ({ id: Date.now(), name: '', ip, type: 'kitchen', printMode: 'combined' });
 
@@ -178,6 +268,16 @@ const ManagePrinters = ({ branchId = '', branches = [] }) => {
     return res;
   }, []);
 
+  // Print Server เครื่องไหนบ้างที่ดึงใบครัว QR ของสาขานี้อยู่ (ระบบจำจากการดึงคิว) — มากกว่า 1 เครื่อง = ใบครัวออกซ้ำ
+  const [kitchenPollers, setKitchenPollers] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => getKitchenAutoPrintStatus().then(st => { if (alive) setKitchenPollers(st ? st.pollers || [] : null); });
+    load();
+    const t = setInterval(load, 30000);
+    return () => { alive = false; clearInterval(t); };
+  }, [branchId]);
+
   // เครื่องที่รันโค้ดเก่าไม่มี route /auto-print — อย่าไปยิงให้ได้ 404 เปล่า ๆ
   const autoPrintReady = health.status === 'online' && supportsAutoPrint(health.info);
 
@@ -306,12 +406,19 @@ const ManagePrinters = ({ branchId = '', branches = [] }) => {
     const result = await sendPrintJob({
       silent: true, // หน้านี้แสดงขั้นตอนใต้ปุ่มเองแล้ว ไม่ต้องขึ้นกล่องมุมจอซ้ำ
       ip: printer.ip,
-      printerType: printer.type === 'receipt' ? 'receipt' : 'kitchen',
-      orderData: {
-        orderNumber: 'TEST-001',
-        total: 0,
-        items: [{ name: `ทดสอบ: ${printer.name || printer.ip}`, quantity: 1, isFlattened: true }]
-      }
+      printerType: printer.type === 'receipt' ? 'receipt' : printer.type === 'queue' ? 'queue' : 'kitchen',
+      orderData: printer.type === 'queue'
+        ? { queue: { code: 'A000', kindLabel: `ทดสอบ: ${printer.name || printer.ip}`, guests: 2, ahead: 0, estimateMin: 0, issuedAt: new Date().toISOString() } }
+        : {
+          orderNumber: 'TEST-001',
+          total: 0,
+          // ตัวอย่างรายการ + ตัวเลือก ให้เห็นขนาดตัวอักษรที่ตั้งไว้
+          printStyle: effectivePrintStyle(printer),
+          items: [
+            { name: `ทดสอบ: ${printer.name || printer.ip}`, quantity: 1, isFlattened: true },
+            { name: 'สินค้าตัวอย่าง (x2)', isFlattened: true, subItems: ['↳ พิเศษ', '↳ หมายเหตุ'] }
+          ]
+        }
     });
     setTestStatus(prev => ({
       ...prev,
@@ -567,6 +674,23 @@ const ManagePrinters = ({ branchId = '', branches = [] }) => {
             เปิดสวิตช์นี้แล้ว Print Server เครื่องนี้จะคอยดึงออเดอร์จากระบบมาพิมพ์เข้าครัวให้เอง
             โดยไม่ต้องเปิดหน้า “ครัว” ค้างไว้ (ควรเปิดที่เครื่องเดียวพอ ไม่งั้นใบจะออกซ้ำ)
           </div>
+
+          {kitchenPollers && kitchenPollers.length > 1 && (
+            <div data-testid="kitchen-pollers-warning" style={{ background: '#fef2f2', border: '1.5px solid #fca5a5', color: '#991b1b', borderRadius: '10px', padding: '0.75rem 0.85rem', fontSize: '0.84rem', fontWeight: 700, lineHeight: 1.6, marginBottom: '0.75rem' }}>
+              <div style={{ fontWeight: 900 }}>⚠️ มี Print Server {kitchenPollers.length} เครื่อง กำลังพิมพ์ใบครัว QR ของสาขานี้อยู่ — ใบครัวจะออกซ้ำ</div>
+              <ul style={{ margin: '0.3rem 0 0.35rem', paddingLeft: '1.2rem', fontWeight: 600 }}>
+                {kitchenPollers.map((p, i) => (
+                  <li key={i}>{p.agent || 'Print Server รุ่นเก่า (ไม่บอกชื่อเครื่อง)'}{p.allBranches ? ' · ตั้งไว้แบบไม่ระบุสาขา (ดึงทุกสาขา)' : ''} · ดึงล่าสุด {p.secondsAgo} วินาทีที่แล้ว</li>
+                ))}
+              </ul>
+              <div style={{ fontWeight: 600 }}>ให้เหลือเครื่องเดียว: ที่เครื่องที่ไม่ใช้ เปิดหน้านี้แล้วกด “ปิดการพิมพ์อัตโนมัติ” หรือปิด Print Server ของเครื่องนั้น</div>
+            </div>
+          )}
+          {kitchenPollers && kitchenPollers.length === 1 && (
+            <div style={{ fontSize: '0.8rem', color: '#166534', fontWeight: 700, marginBottom: '0.65rem' }}>
+              ✅ ตอนนี้ Print Server ที่พิมพ์ใบครัว QR ให้สาขานี้: {kitchenPollers[0].agent || 'Print Server รุ่นเก่า'} (เครื่องเดียว){kitchenPollers[0].allBranches ? ' · ตั้งไว้แบบไม่ระบุสาขา' : ''}
+            </div>
+          )}
 
           {health.status !== 'online' ? (
             <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', borderRadius: '10px', padding: '0.7rem 0.85rem', fontSize: '0.82rem', fontWeight: 700 }}>
@@ -898,12 +1022,13 @@ const ManagePrinters = ({ branchId = '', branches = [] }) => {
                     </div>
                   )}
 
-                  {CAN_CHOOSE_PRINT_MODE.includes(printer.type) && (() => {
+                  {CAN_CHOOSE_CATEGORIES.includes(printer.type) && (() => {
                     const chosen = Array.isArray(printer.categories) ? printer.categories.map(String) : [];
+                    const isReceipt = printer.type === 'receipt';
                     return (
                       <div className="admin-form-group" style={{ margin: '0 0 0.75rem 0' }}>
                         <label style={{ fontSize: '0.8rem', color: '#333333', fontWeight: 600 }}>
-                          หมวดอาหารที่เครื่องนี้พิมพ์ {chosen.length === 0 && <span style={{ color: '#16a34a' }}>— ทุกหมวด</span>}
+                          {isReceipt ? 'ใบครัวของหมวดที่ออกเครื่องนี้ด้วย' : 'หมวดอาหารที่เครื่องนี้พิมพ์'} {chosen.length === 0 && <span style={{ color: '#16a34a' }}>{isReceipt ? '— ใบเสร็จอย่างเดียว' : '— ทุกหมวด'}</span>}
                         </label>
                         {menuCategories.length === 0 ? (
                           <div style={{ fontSize: '0.8rem', color: '#5a5a5a' }}>ยังไม่มีหมวดหมู่ — สร้างที่หน้า "หมวดหมู่" ก่อน</div>
@@ -928,13 +1053,17 @@ const ManagePrinters = ({ branchId = '', branches = [] }) => {
                           </div>
                         )}
                         <div style={{ fontSize: '0.76rem', color: '#5a5a5a', marginTop: '0.3rem', lineHeight: 1.45 }}>
-                          {chosen.length === 0
+                          {isReceipt
+                            ? 'เครื่องเดียวใช้ทั้งใบเสร็จและใบครัวได้ — เลือกหมวดแล้ว ใบครัวของเมนูในหมวดนั้นจะออกเครื่องนี้ (เป็นใบครัว ไม่มีหัวร้าน ไม่เปิดลิ้นชัก)'
+                            : chosen.length === 0
                             ? 'ไม่เลือก = เครื่องหลักของครัว รับทุกเมนูที่ไม่มีเครื่องไหนเลือกหมวดไว้'
                             : 'พิมพ์เฉพาะเมนูในหมวดที่เลือก (ดูจากหมวดหลักของเมนู) — ถ้าเมนูตั้งเครื่องพิมพ์ไว้เองในหน้าจัดการเมนู จะออกเครื่องนั้นแทน'}
                         </div>
                       </div>
                     );
                   })()}
+
+                  {printer.type !== 'queue' && <FontSizePicker printer={printer} onChange={(st) => updatePrinter(printer.id, 'printStyle', st)} />}
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                     <button
@@ -980,6 +1109,8 @@ const ManagePrinters = ({ branchId = '', branches = [] }) => {
             <Save size={18} /> {saved ? 'บันทึกแล้ว ✓' : 'บันทึกการตั้งค่า'}
           </button>
         </div>
+
+        <PrintRoutingCheck printers={printers} branchId={branchId} />
 
         <div style={{ marginTop: '1.25rem', background: '#fdf2f4', border: '1px solid #fbe0e4', padding: '1rem', borderRadius: '10px', color: '#a50d25', fontSize: '0.88rem' }}>
           <strong>หมายเหตุ:</strong> เครื่องพิมพ์ ESC/POS ในวงแลนคุยกันด้วย TCP port 9100 ซึ่งเบราว์เซอร์เปิด socket เองไม่ได้

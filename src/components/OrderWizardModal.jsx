@@ -71,7 +71,9 @@ const MAX_POPUP_DEPTH = 3;
 // เพราะช่องทางถูกกำหนดจากหัวตะกร้าและปุ่มห่อกลับอยู่แล้ว
 const isChannelPrice = (name) => isChannelPriceName(name);
 
-const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = [], categories = [], basePrice = 0, askDining = true, depth = 0, ancestorIds = [], hasPriceForCustomerType = () => true, noteOptions = [], allowCustomNote = false, initialState = null, confirmLabel = null, customerView = false }) => {
+const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = [], categories = [], basePrice = 0, askDining = true, depth = 0, ancestorIds = [], hasPriceForCustomerType = () => true, noteOptions = [], allowCustomNote = false, initialState = null, confirmLabel = null, customerView = false, bundleInfo = null, onBack = null, bundleNotice = null }) => {
+  // bundleInfo = { parent, index, total } → ป๊อปอัพของเมนูพ่วงในชุด (ราคาเมนูรวมในชุดแล้ว คิดเฉพาะตัวเลือกที่มีราคา)
+  // onBack = ปุ่มย้อนกลับตอนอยู่ขั้นแรก (กลับไปป๊อปอัพใบก่อนในชุด) · bundleNotice = ชื่อเมนูพ่วงที่จะให้เลือกต่อ
   // customerView = หน้าลูกค้าสั่งเอง (QR): การ์ดตัวเลือกมีรูปเมนู และไม่โชว์ป้าย "ฟรี ฿0"
   // initialState = ตัวเลือกเดิมที่เคยเลือกไว้ (จาก onConfirm ครั้งก่อน) — ใช้ตอนลูกค้ากด "แก้ไขตัวเลือก" ในตะกร้า
   // เปิดมาแล้วเห็นที่เลือกไว้ครบ แก้เฉพาะจุดแล้วกดถัดไปจนจบได้เลย
@@ -93,11 +95,20 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
   // หมายเหตุถึงครัว — ปุ่มที่กดเลือกไว้ (id → true) และข้อความที่ลูกค้าพิมพ์เอง
   const [pickedNotes, setPickedNotes] = useState(() => ({ ...(init.pickedNotes || {}) }));
   const [customNote, setCustomNote] = useState(() => init.customNote || '');
+  // เมนูเพิ่มเงินในแต่ละขั้น (เช่น น้ำแข็งแก้ว ในขั้นเลือกเครื่องดื่มของเซต) — { [popupNum]: { [itemId]: qty } }
+  // คิดราคาจริงของเมนู ไม่นับในจำนวนที่เลือก (ฟรี) ของขั้นนั้น ลงตะกร้าเป็นรายการของตัวเอง
+  const [extraQty, setExtraQty] = useState(() => {
+    const src = init.extras && typeof init.extras === 'object' ? init.extras : {};
+    const out = {};
+    Object.keys(src).forEach(n => { out[n] = { ...(src[n] || {}) }; });
+    return out;
+  });
 
   const allPriceOptions = getPriceOptions(food);
   // ราคาที่ให้เลือกในขั้นตอน "เลือกราคา/ขนาด" = ตัดราคาช่องทางขาย (Takehome/Deli) ออก
   const priceOptions = allPriceOptions.filter(o => !isChannelPrice(o.name));
-  const hasMultiplePrices = priceOptions.length > 1;
+  // เมนูพ่วงในชุด: ราคาเมนูรวมในชุดแล้ว ไม่ถามราคา/ขนาด
+  const hasMultiplePrices = !bundleInfo && priceOptions.length > 1;
   // ราคาห่อกลับบ้านของเมนูนี้ (ถ้าตั้งไว้) — ใช้ตอนลูกค้าเลือกห่อกลับ
   const takehomePrice = allPriceOptions.find(o => TAKEHOME_ALIASES.includes(norm(o.name)));
 
@@ -136,10 +147,19 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
     );
     items = items.map(m => ({ ...m, price: isFree ? 0 : m.price }));
 
+    // เมนูเพิ่มเงิน (คิดราคาจริง) ของขั้นนี้ — ราคาตามเมนูเสมอ แม้ขั้นนี้ตั้งเป็นของฟรี
+    // เมนูที่ยังไม่ตั้งราคาของประเภทการขายนี้ไม่แสดง (กันขายราคา 0 โดยไม่ตั้งใจ)
+    const extraIds = (Array.isArray(categoryConfig[`popup${n}Extras`]) ? categoryConfig[`popup${n}Extras`] : []).map(String);
+    const extras = extraIds
+      .map(id => liveMenu.find(m => String(m.id) === id))
+      .filter(m => m && m.isActive !== false && hasPriceForCustomerType(m))
+      .map(m => ({ ...m, price: Number(m.price) || 0 }));
+
     return {
       namesTh,
       namesEn,
       items,
+      extras,
       unpricedIds,
       minSelect: categoryConfig[`popup${n}Min`] || 0,
       maxSelect: categoryConfig[`popup${n}Max`] || 0,
@@ -296,6 +316,16 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
     });
   };
 
+  const extraQtyOf = (stepNum, id) => ((extraQty[stepNum] || {})[id] || 0);
+  const changeExtra = (stepNum, id, delta) => {
+    setExtraQty(prev => {
+      const stepMap = { ...(prev[stepNum] || {}) };
+      const next = Math.max(0, Math.min(99, (stepMap[id] || 0) + delta));
+      if (next === 0) delete stepMap[id]; else stepMap[id] = next;
+      return { ...prev, [stepNum]: stepMap };
+    });
+  };
+
   const clearStep = (stepNum) => {
     stepSetters[stepNum]({});
     setSubOptions(prev => ({ ...prev, [stepNum]: {} }));
@@ -308,7 +338,8 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
 
   // ขั้นตอนหมายเหตุ — โผล่เมื่อเมนูนี้เปิดไว้ และร้านมีอะไรให้เลือกหรือให้พิมพ์เองได้
   // ป๊อปอัพซ้อน (depth > 0) ไม่ถาม เพราะรายการข้างในเป็นตัวเลือกของจานหลักอีกที
-  const noteStepUsable = depth === 0
+  // เมนูพ่วงในชุดก็ไม่ถาม (หมายเหตุใส่ที่เมนูหลักของชุด) — กันขั้นตอนยาวเกิน
+  const noteStepUsable = depth === 0 && !bundleInfo
     && itemAsksNotes(categoryConfig)
     && (noteOptions.length > 0 || allowCustomNote);
 
@@ -379,6 +410,13 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
           if (details && Array.isArray(details.separateItems)) rows.push(...details.separateItems);
         }
       });
+      // เมนูเพิ่มเงินของขั้นนี้ → รายการของตัวเอง ราคาจริงของเมนู (ไม่ขึ้นกับว่าขั้นนี้ฟรีไหม)
+      // ขั้นที่ไม่ได้แสดง (ปิดป๊อปอัพ/ไม่มีตัวเลือก) ไม่นับ กันของค้างจากการแก้ไขครั้งก่อน
+      if (!stepIsUsable(n)) return;
+      config.extras.forEach(item => {
+        const q = extraQtyOf(n, item.id);
+        for (let i = 0; i < q; i++) rows.push({ food: { ...item, isPopupExtra: true }, options: [] });
+      });
     });
     return rows;
   };
@@ -430,6 +468,7 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
       subOptions,
       pickedNotes,
       customNote,
+      extras: extraQty,
       diningId: selectedDining.id,
       stepCount: validSteps.length
     });
@@ -615,9 +654,57 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
             </button>
           </>
         )}
+        {config.extras.length > 0 && renderExtras(stepNum, config)}
       </div>
     );
   };
+
+  // ── เมนูเพิ่มเงิน (คิดราคาจริง ไม่นับในเซต) ใต้ตัวเลือกของขั้นนั้น ──
+  const renderExtras = (stepNum, config) => (
+    <div data-testid="popup-extras" style={{ marginTop: '1rem', borderTop: '2px dashed #e4e4e4', paddingTop: '0.85rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.55rem', flexWrap: 'wrap' }}>
+        <div style={{ fontWeight: 800, color: '#141414', fontSize: '1rem' }}>{lang === 'th' ? '➕ เพิ่มได้' : '➕ Add-ons'}</div>
+        <span style={{ background: '#efefef', color: '#141414', borderRadius: '999px', padding: '0.15rem 0.6rem', fontSize: '0.78rem', fontWeight: 800 }}>
+          {lang === 'th' ? 'คิดเงินแยก · ไม่นับในเซต' : 'charged separately'}
+        </span>
+      </div>
+      <div style={{ display: 'grid', gap: '0.5rem' }}>
+        {config.extras.map(item => {
+          const qty = extraQtyOf(stepNum, item.id);
+          const name = lang === 'th' ? item.name : (item.nameEn || item.name);
+          return (
+            <div key={item.id} data-testid="popup-extra-row" style={{
+              display: 'flex', alignItems: 'center', gap: '0.7rem', borderRadius: '12px', padding: '0.55rem 0.7rem',
+              background: qty ? '#f0f9ff' : '#ffffff', border: `2px solid ${qty ? '#0ea5e9' : '#d0d0d0'}`
+            }}>
+              {customerView && (
+                <MenuImage food={item} alt="" loading="lazy" draggable={false}
+                  style={{ width: 46, height: 46, flexShrink: 0, objectFit: 'cover', borderRadius: '10px', background: '#efefef' }} />
+              )}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <FitOneLine text={name} style={{ color: '#141414', fontWeight: 700 }} />
+                <div style={{ color: '#16a34a', fontWeight: 800, fontSize: '0.92rem' }}>
+                  +฿{Number(item.price).toLocaleString()}{lang === 'th' ? ' / ที่' : ' each'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+                <button type="button" aria-label={lang === 'th' ? `ลด ${name}` : `Remove ${name}`} disabled={qty === 0}
+                  onClick={() => changeExtra(stepNum, item.id, -1)}
+                  style={{ width: 36, height: 36, borderRadius: '10px', border: '1px solid #d0d0d0', background: '#ffffff', fontSize: '1.3rem', fontWeight: 800, color: qty ? '#141414' : '#d0d0d0', cursor: qty ? 'pointer' : 'default', fontFamily: 'inherit', padding: 0 }}>−</button>
+                <span data-testid="popup-extra-qty" style={{ minWidth: '1.3rem', textAlign: 'center', fontWeight: 800, fontSize: '1.1rem', color: '#141414' }}>{qty}</span>
+                <button type="button" aria-label={lang === 'th' ? `เพิ่ม ${name}` : `Add ${name}`}
+                  onClick={() => changeExtra(stepNum, item.id, 1)}
+                  style={{ width: 36, height: 36, borderRadius: '10px', border: 'none', background: '#0ea5e9', color: '#ffffff', fontSize: '1.3rem', fontWeight: 800, cursor: 'pointer', fontFamily: 'inherit', padding: 0 }}>+</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ color: '#5a5a5a', fontSize: '0.78rem', marginTop: '0.4rem' }}>
+        {lang === 'th' ? 'ไม่บังคับ — ถ้าไม่เอากดถัดไปได้เลย' : 'Optional — skip if not needed'}
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -634,6 +721,18 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
             <X size={24} color="#141414" />
           </button>
         </div>
+        {bundleInfo && (
+          <div style={{ margin: '0 1.25rem 0.25rem', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', borderRadius: '12px', padding: '0.55rem 0.8rem', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700 }}>🎁 {lang === 'th' ? `เมนูในชุด "${bundleInfo.parent}"` : `Included in "${bundleInfo.parent}"`}</div>
+              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#141414' }}>
+                {lang === 'th' ? food.name : (food.nameEn || food.name)}
+                <span style={{ fontSize: '0.8rem', color: '#16a34a', marginLeft: '0.4rem' }}>{lang === 'th' ? 'รวมในชุด' : 'included'}</span>
+              </div>
+            </div>
+            <span style={{ flexShrink: 0, background: '#10b981', color: '#fff', borderRadius: '999px', padding: '0.1rem 0.6rem', fontSize: '0.8rem', fontWeight: 800 }}>{bundleInfo.index}/{bundleInfo.total}</span>
+          </div>
+        )}
 
         <div className="wizard-body">
           {step === 'price' && (
@@ -755,6 +854,14 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
             );
           })()}
 
+          {bundleNotice && bundleNotice.length > 0 && isLastStep && (
+            <div style={{ background: '#fdf2f4', border: '1px solid #f5b5bf', color: '#7a0a1c', borderRadius: '12px', padding: '0.6rem 0.8rem', fontSize: '0.85rem', fontWeight: 600, margin: '0 0 0.75rem' }}>
+              🎁 {lang === 'th'
+                ? `ในชุดนี้มีอีก ${bundleNotice.length} เมนูให้เลือกตัวเลือกต่อ: ${bundleNotice.join(' · ')}`
+                : `${bundleNotice.length} set item(s) to choose next: ${bundleNotice.join(' · ')}`}
+            </div>
+          )}
+
           {step === 7 && (
             <div className="wizard-step">
               <h3 className="step-title" style={{ color: '#141414', fontWeight: '800' }}>{lang === 'th' ? 'การรับประทาน' : 'Dining Option'}</h3>
@@ -794,8 +901,8 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
         </div>
 
         <div className="wizard-footer" style={{ borderTop: '1px solid #e4e4e4', background: '#f8f8f8' }}>
-          {!isFirstStep ? (
-            <button className="nav-btn prev" onClick={handlePrev} style={{ color: '#141414', background: '#ffffff', border: '1px solid #d0d0d0', fontWeight: '700' }}>
+          {(!isFirstStep || onBack) ? (
+            <button className="nav-btn prev" onClick={isFirstStep ? onBack : handlePrev} style={{ color: '#141414', background: '#ffffff', border: '1px solid #d0d0d0', fontWeight: '700' }}>
               <ArrowLeft size={20} /> {lang === 'th' ? 'ย้อนกลับ' : 'Back'}
             </button>
           ) : <div></div>}
@@ -806,13 +913,17 @@ const OrderWizardModal = ({ food, onClose, onConfirm, lang = 'th', liveMenu = []
                 // ขั้นไม่บังคับที่ยังไม่เลือกอะไร = ปุ่มบอกชัดว่ากดแล้วคือข้าม
                 const cfg = stepConfigs[step];
                 const skipping = cfg && cfg.minSelect === 0 && cfg.items.length > 0 && totalQty(stepQtyMaps[step]) === 0;
-                if (lang === 'th') return skipping ? `ข้าม ไปต่อ (฿${currentTotal()})` : `ถัดไป (฿${currentTotal()})`;
-                return skipping ? `Skip (฿${currentTotal()})` : `Next (฿${currentTotal()})`;
+                // เมนูพ่วง: โชว์เฉพาะยอดที่เพิ่มจากชุด (ตัวเลือกที่มีราคา)
+                const amt = bundleInfo ? (currentTotal() > 0 ? ` (+฿${currentTotal()})` : '') : ` (฿${currentTotal()})`;
+                if (lang === 'th') return skipping ? `ข้าม ไปต่อ${amt}` : `ถัดไป${amt}`;
+                return skipping ? `Skip${amt}` : `Next${amt}`;
               })()} <ArrowRight size={20} />
             </button>
           ) : (
             <button className="nav-btn confirm" onClick={handleSubmit} style={{ background: 'linear-gradient(135deg, #c8102e 0%, #a50d25 100%)', color: '#ffffff', fontWeight: '800' }}>
-              {confirmLabel
+              {bundleInfo
+                ? `${confirmLabel || (lang === 'th' ? 'ยืนยัน' : 'Confirm')}${currentTotal() > 0 ? ` (+฿${currentTotal()})` : ''}`
+                : confirmLabel
                 ? `${confirmLabel} (฿${currentTotal()})`
                 : (lang === 'th' ? `ยืนยันและเพิ่ม (฿${currentTotal()})` : `Confirm & Add (฿${currentTotal()})`)} <Check size={20} />
             </button>
