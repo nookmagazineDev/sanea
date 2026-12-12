@@ -494,3 +494,96 @@
   margin-left: 0.4rem; font-size: 0.7rem; font-weight: 900; padding: 0.05rem 0.4rem; border-radius: 6px;
   background: #fff4d6; color: #92400e;
 }
+
+/* ── จอแนวตั้ง (มือถือ / แท็บเล็ตตั้ง) ──
+   เมนูใช้พื้นที่เต็มจอ · บิลย้ายไปเป็นแผ่นเลื่อนขึ้นจากแถบด้านล่าง (กด "ดูบิล") */
+.pos2-cartbar, .pos2-sheet-close, .pos2-sheet-backdrop { display: none; }
+.pos2-zone-row { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+
+@media (orientation: portrait) and (max-width: 1100px), (max-width: 700px), (max-width: 1024px) and (max-height: 520px) {
+  .pos2-body { flex-direction: column; overflow: hidden; padding: 0.5rem 0.5rem calc(70px + env(safe-area-inset-bottom)); gap: 0.5rem; }
+  .pos2-main { flex: 1; min-height: 0; gap: 0.5rem; }
+  .pos2-grid-wrap { flex: 1; overflow-y: auto; min-height: 0; -webkit-overflow-scrolling: touch; }
+  .pos2-top { flex-wrap: wrap; gap: 0.4rem; padding: 0.45rem 0.6rem; }
+  .pos2-top-right { gap: 0.35rem; }
+
+  /* แผ่นบิล */
+  .pos2-cart {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+    width: auto; max-width: 720px; margin: 0 auto;
+    height: min(88vh, calc(100% - 48px)); height: min(88dvh, calc(100% - 48px));
+    border-radius: 18px 18px 0 0; border-bottom: none;
+    box-shadow: 0 -12px 40px rgba(20, 20, 20, 0.25);
+    transform: translateY(105%); visibility: hidden;
+    transition: transform 0.22s ease, visibility 0s linear 0.22s;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  /* transform: none (ไม่ใช่ translateY(0)) — กันโมดอลข้างในที่เป็น position:fixed ไปยึดกับแผ่นบิลแทนจอ */
+  .pos2-cart.open { transform: none; visibility: visible; transition: transform 0.22s ease; }
+  .pos2-cart-items { max-height: none; }
+  .pos2-sheet-close {
+    display: flex; align-items: center; justify-content: center; gap: 0.35rem;
+    flex-shrink: 0; width: 100%;
+    border: none; border-bottom: 1px solid var(--pos2-line);
+    background: #fff; color: #5a5a5a;
+    padding: 0.55rem; font-size: 0.82rem; font-weight: 800; font-family: inherit; cursor: pointer;
+  }
+  .pos2-sheet-close::before {
+    content: ''; position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+    width: 42px; height: 4px; border-radius: 4px; background: #d0d0d0;
+  }
+  .pos2-sheet-close { position: relative; padding-top: 0.9rem; }
+  .pos2-sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 55; background: rgba(20, 20, 20, 0.4); }
+
+  /* แถบบิลด้านล่าง */
+  .pos2-cartbar {
+    display: flex; align-items: center; gap: 0.6rem;
+    position: fixed; left: 0.5rem; right: 0.5rem; bottom: calc(0.5rem + env(safe-area-inset-bottom)); z-index: 50;
+    max-width: 720px; margin: 0 auto;
+    min-height: 56px; padding: 0.45rem 0.55rem 0.45rem 0.9rem;
+    border: none; border-radius: 14px;
+    background: #141414; color: #fff;
+    font-family: inherit; cursor: pointer; text-align: left;
+    box-shadow: 0 8px 24px rgba(20, 20, 20, 0.3);
+  }
+  .pos2-cartbar-table { font-size: 1rem; font-weight: 900; color: #ff5c70; white-space: nowrap; }
+  .pos2-cartbar-info { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 0.78rem; font-weight: 700; color: #d0d0d0; line-height: 1.25; }
+  .pos2-cartbar-info em { font-style: normal; color: #fbbf24; font-weight: 800; }
+  .pos2-cartbar-total { font-size: 1.15rem; font-weight: 900; white-space: nowrap; }
+  .pos2-cartbar-cta {
+    display: inline-flex; align-items: center; gap: 0.2rem;
+    background: #c8102e; color: #fff; border-radius: 10px;
+    padding: 0.55rem 0.75rem; font-size: 0.85rem; font-weight: 900; white-space: nowrap;
+  }
+  .pos2-cartbar.has-new { box-shadow: 0 0 0 2px #fbbf24, 0 8px 24px rgba(20, 20, 20, 0.3); }
+}
+
+/* มือถือ: ย่อแถบบนเหลือไอคอน · ซ่อนคำอธิบายสีโต๊ะ · ปุ่มโซนเลื่อนแนวนอน · เมนู 2 คอลัมน์ */
+@media (max-width: 600px) {
+  .pos2-lbl, .pos2-user { display: none; }
+  .pos2-top .pos2-btn { padding: 0.45rem 0.6rem; }
+  .pos2-legend span { display: none; }
+  .pos2-tables { padding: 0.5rem; }
+  .pos2-tables-head { flex-wrap: nowrap; gap: 0.5rem; margin-bottom: 0.4rem; }
+  .pos2-zone-row { flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
+  .pos2-custom-table input { width: 82px; }
+  .pos2-table { min-width: 92px; }
+  .pos2-chip { padding: 0.45rem 0.8rem; font-size: 0.8rem; }
+  .pos2 .pos-food-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
+  .pos2-notice { font-size: 0.78rem; padding: 0.45rem 0.7rem; }
+  .pos2-cartbar-cta { padding: 0.5rem 0.6rem; }
+}
+
+/* มือถือแนวนอน (จอเตี้ย): แผ่นบิลเต็มความสูงแล้วเลื่อนทั้งแผ่น · ย่อแถบบน */
+@media (max-width: 1024px) and (max-height: 520px) {
+  .pos2-cart { height: 100%; height: 100dvh; border-radius: 0; overflow-y: auto; }
+  .pos2-cart-items { flex: none; overflow: visible; }
+  .pos2-lbl, .pos2-user, .pos2-legend span, .pos2-notice { display: none; }
+  .pos2-top { flex-wrap: nowrap; }
+  .pos2-top .pos2-btn { padding: 0.4rem 0.6rem; }
+  .pos2-tables-head { margin-bottom: 0.3rem; }
+  /* จอเตี้ย: เลื่อนทั้งคอลัมน์ (โต๊ะ+หมวด+เมนู) แทนการล็อกแถบโต๊ะไว้ — เมนูจะได้ไม่เหลือนิดเดียว */
+  .pos2-main { overflow-y: auto; }
+  .pos2-tables, .pos2-cats { flex-shrink: 0; }
+  .pos2-grid-wrap { flex: none; overflow: visible; }
+}

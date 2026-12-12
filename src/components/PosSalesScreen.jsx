@@ -2,7 +2,7 @@ import Wordmark from './Wordmark';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RefreshCw, LogOut, Settings, Trash2, Plus, Minus,
-  MoreHorizontal, Globe, Receipt, Printer, Tag, X, UserRound, QrCode, Ticket, AlertTriangle, Wine
+  MoreHorizontal, Globe, Receipt, Printer, Tag, X, UserRound, QrCode, Ticket, AlertTriangle, Wine, ChevronUp, ChevronDown
 } from 'lucide-react';
 import { useMenuStock, fmtQty } from '../utils/menuStock';
 import VoucherDialog from './VoucherDialog';
@@ -810,6 +810,9 @@ const PosSalesScreen = ({
 
   // ── เมนู "เพิ่มเติม" บนแถบบน ──
   const [moreOpen, setMoreOpen] = useState(false);
+  // จอแนวตั้ง (มือถือ/แท็บเล็ตตั้ง): บิลเป็นแผ่นเลื่อนขึ้นจากแถบด้านล่าง — เปลี่ยนโต๊ะแล้วพับเก็บ ให้เห็นเมนูก่อน
+  const [sheetOpen, setSheetOpen] = useState(false);
+  useEffect(() => { setSheetOpen(false); }, [tableNumber]);
   const [showSoldOut, setShowSoldOut] = useState(false);
   const [showQrClose, setShowQrClose] = useState(false);
   const qrClosed = !!(kioskClosed && (kioskClosed.table || kioskClosed.takeaway || (Array.isArray(kioskClosed.tables) && kioskClosed.tables.length)));
@@ -897,7 +900,7 @@ const PosSalesScreen = ({
           {can('pos.move') && (
           <button className="pos2-btn" onClick={onOpenBill} disabled={!tableNumber || takeawayTile}
             title={takeawayTile ? t('ช่องบิล QR กลับบ้าน ย้าย/รวมโต๊ะไม่ได้ — ลูกค้ามารับแล้วกด "ชำระเรียบร้อย"', 'Take-away QR tile cannot be moved') : undefined}>
-            <Receipt size={15} /> {t('ย้าย/รวมโต๊ะ', 'Move/Merge')}
+            <Receipt size={15} /> <span className="pos2-lbl">{t('ย้าย/รวมโต๊ะ', 'Move/Merge')}</span>
           </button>
           )}
           <button className="pos2-btn" onClick={() => setShowQueue(true)}
@@ -909,19 +912,19 @@ const PosSalesScreen = ({
             <button className="pos2-btn" onClick={() => setShowDeposit(true)} data-testid="drink-deposit-btn"
               title={depositAlert > 0 ? t(`ขวดใกล้หมดอายุ/หมดอายุ ${depositAlert} รายการ`, `${depositAlert} deposits expiring/expired`) : undefined}
               style={{ background: '#141414', color: '#fff', borderColor: '#141414' }}>
-              <Wine size={15} /> {t('ฝากเครื่องดื่ม', 'Drink deposit')}
+              <Wine size={15} /> <span className="pos2-lbl">{t('ฝากเครื่องดื่ม', 'Drink deposit')}</span>
               {depositAlert > 0 && <span style={{ background: '#fbbf24', color: '#141414', borderRadius: 999, padding: '0 7px', fontSize: '0.75rem', marginLeft: 4 }}>{depositAlert}</span>}
             </button>
           )}
           {(isAdmin || isCashier) && (
             <button className="pos2-btn" onClick={onOpenAdmin}>
-              <Settings size={15} /> {t('หลังบ้าน', 'Admin')}
+              <Settings size={15} /> <span className="pos2-lbl">{t('หลังบ้าน', 'Admin')}</span>
             </button>
           )}
 
           <div className="pos2-more" ref={moreRef}>
             <button className="pos2-btn" onClick={() => setMoreOpen(o => !o)}>
-              <MoreHorizontal size={15} /> {t('เพิ่มเติม', 'More')}
+              <MoreHorizontal size={15} /> <span className="pos2-lbl">{t('เพิ่มเติม', 'More')}</span>
             </button>
             {moreOpen && (
               <div className="pos2-more-menu">
@@ -966,9 +969,10 @@ const PosSalesScreen = ({
           </div>
           <button
             className="pos2-btn danger"
+            title={t('ออกจากระบบ', 'Log out')}
             onClick={() => { if (window.confirm(t(`ออกจากระบบสาขา "${branch}"?`, 'Log out?'))) onLogout(); }}
           >
-            <LogOut size={15} /> {t('ออกจากระบบ', 'Log out')}
+            <LogOut size={15} /> <span className="pos2-lbl">{t('ออกจากระบบ', 'Log out')}</span>
           </button>
         </div>
       </header>
@@ -993,7 +997,7 @@ const PosSalesScreen = ({
                 <span><i className="pos2-dot-late" />{t(`เกิน ${LATE_MINUTES} นาที`, `Over ${LATE_MINUTES} min`)}</span>
                 <span><i className="pos2-dot-prepaid" />{t('ลูกค้าจ่ายเองแล้ว', 'Paid via kiosk')}</span>
               </div>
-              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+              <div className="pos2-zone-row">
                 {zoneButtons.filter(z => (zones[z.key] || []).length > 0).map(z => (
                   <button
                     key={z.key}
@@ -1112,7 +1116,10 @@ const PosSalesScreen = ({
         </div>
 
         {/* ── ตะกร้าด้านขวา ── */}
-        <aside className="pos2-cart">
+        <aside className={`pos2-cart ${sheetOpen ? 'open' : ''}`} data-testid="pos-cart">
+          <button type="button" className="pos2-sheet-close" data-testid="pos-sheet-close" onClick={() => setSheetOpen(false)}>
+            <ChevronDown size={18} /> {t('ซ่อนบิล — กลับไปเลือกเมนู', 'Hide bill — back to menu')}
+          </button>
           {/* เลขโต๊ะของบิลที่กำลังคีย์อยู่ — กันคีย์ผิดโต๊ะเวลาสายตาอยู่ที่แผงขวา */}
           <div className={`pos2-cart-table ${tableNumber ? '' : 'empty'}`}>
             <span className="pos2-cart-table-label">
@@ -1455,6 +1462,28 @@ const PosSalesScreen = ({
           </div>
         </aside>
       </div>
+
+      {/* ── จอแนวตั้ง: แถบบิลด้านล่าง (กดเพื่อเปิด/ปิดแผ่นบิล) ── */}
+      {sheetOpen && <div className="pos2-sheet-backdrop" onClick={() => setSheetOpen(false)} />}
+      <button type="button" className={`pos2-cartbar ${cart.length > 0 ? 'has-new' : ''}`} data-testid="pos-cartbar" onClick={() => setSheetOpen(o => !o)}>
+        <span className="pos2-cartbar-table">
+          {tableNumber
+            ? (takeawayTile ? `🛍️ ${shortBillNo(tableNumber)}` : `🪑 ${tableNumber}`)
+            : t('ยังไม่เลือกโต๊ะ', 'No table')}
+        </span>
+        <span className="pos2-cartbar-info">
+          {(() => {
+            const qty = sentItems.reduce((n, o) => n + (Number(o.Quantity) || 1), 0) + cart.reduce((n, c) => n + (c.quantity || 1), 0);
+            return t(`${qty} รายการ`, `${qty} items`);
+          })()}
+          {cart.length > 0 && <em>{t(`ยังไม่ส่ง ${cart.reduce((n, c) => n + (c.quantity || 1), 0)}`, `${cart.reduce((n, c) => n + (c.quantity || 1), 0)} unsent`)}</em>}
+        </span>
+        <b className="pos2-cartbar-total">฿{grandTotal.toLocaleString()}</b>
+        <span className="pos2-cartbar-cta">
+          {sheetOpen ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
+          {sheetOpen ? t('ซ่อน', 'Hide') : t('ดูบิล', 'Bill')}
+        </span>
+      </button>
 
       {/* ── เลือกส่วนลดของบิลนี้ ── */}
       {showDiscounts && (
