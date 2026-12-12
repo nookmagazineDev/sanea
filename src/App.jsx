@@ -2173,7 +2173,7 @@ function App() {
           <Route path="employees/new" element={<Navigate to="/admin" replace />} />
           <Route path="schedule" element={<Navigate to="/admin" replace />} />
           <Route path="attendance" element={<Navigate to="/admin" replace />} />
-          <Route path="reports" element={can('bo.reports') ? <Reports allMenu={allMenu} isAdmin={isAdmin} branch={branch} users={users} userName={currentUser?.username || ''} /> : <Navigate to="/admin" replace />} />
+          <Route path="reports" element={can('bo.reports') ? <Reports allMenu={allMenu} categories={allCategories.length > 0 ? allCategories : categories} isAdmin={isAdmin} branch={branch} users={users} userName={currentUser?.username || ''} /> : <Navigate to="/admin" replace />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/index" replace />} />

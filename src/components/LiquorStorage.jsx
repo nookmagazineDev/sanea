@@ -203,26 +203,26 @@ const LiquorStorage = ({ currentUser, lang = 'th', onBack, menu = [], categories
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg, #0f0f0f)', color: 'white', fontFamily: 'inherit' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem 1.5rem', borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(0,0,0,0.4)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem 1rem', padding: 'clamp(0.8rem, 3vw, 1.25rem) clamp(0.9rem, 4vw, 1.5rem)', borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(0,0,0,0.4)' }}>
         <button onClick={onBack} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.6)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.9rem', padding: 0 }}>
           <ChevronLeft size={20} /> {lang === 'th' ? 'กลับ' : 'Back'}
         </button>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flex: 1 }}>
           <Wine size={24} color="#f07a8a" />
-          <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800 }}>
+          <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, whiteSpace: 'nowrap' }}>
             {lang === 'th' ? 'ฝากเหล้า / เบิกเหล้า' : 'Liquor Storage'}
           </h1>
         </div>
-        <button onClick={fetchRecords} disabled={loading} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 8, color: 'white', cursor: 'pointer', padding: '0.5rem 0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
+        <button onClick={fetchRecords} disabled={loading} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 8, color: 'white', cursor: 'pointer', padding: '0.5rem 0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
           <RefreshCw size={14} style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }} />
           {lang === 'th' ? 'รีเฟรช' : 'Refresh'}
         </button>
-        <button onClick={() => openModal('deposit')} style={{ background: '#c8102e', border: 'none', borderRadius: 8, color: 'white', cursor: 'pointer', padding: '0.55rem 1.1rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, fontSize: '0.9rem' }}>
+        <button onClick={() => openModal('deposit')} style={{ background: '#c8102e', border: 'none', borderRadius: 8, color: 'white', cursor: 'pointer', padding: '0.55rem 1.1rem', display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, fontSize: '0.9rem', whiteSpace: 'nowrap' }}>
           <ArrowDownCircle size={17} /> {lang === 'th' ? 'ฝากใหม่' : 'Deposit'}
         </button>
       </div>
 
-      <div style={{ padding: '1.5rem', maxWidth: 960, margin: '0 auto' }}>
+      <div style={{ padding: 'clamp(0.75rem, 3vw, 1.5rem)', maxWidth: 960, margin: '0 auto' }}>
         {/* Tabs */}
         <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
           {[['stock', `🍾 ${lang === 'th' ? 'สต็อกคงเหลือ' : 'Current Stock'} (${stock.length})`], ['history', `📋 ${lang === 'th' ? 'ประวัติ' : 'History'} (${records.length})`]].map(([key, label]) => (

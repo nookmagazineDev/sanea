@@ -140,16 +140,18 @@ export default function QueuePanel({ branchId, tables = [], onSeat, onClose, sta
   const seg = (on) => ({ border: `2px solid ${on ? '#c8102e' : '#d0d0d0'}`, background: on ? '#f5f3ff' : '#fff', color: on ? '#6d28d9' : '#141414', borderRadius: 10, padding: '0.5rem 0', fontWeight: 800, fontFamily: 'inherit', cursor: 'pointer', fontSize: '0.9rem' });
 
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 1300, background: 'rgba(20,20,20,0.55)', display: 'flex', alignItems: 'stretch', justifyContent: 'center', padding: '1rem' }} onClick={onClose}>
+    <div style={{ position: 'fixed', inset: 0, zIndex: 1300, background: 'rgba(20,20,20,0.55)', display: 'flex', alignItems: 'stretch', justifyContent: 'center', padding: 'clamp(0.4rem, 2vw, 1rem)' }} onClick={onClose}>
       <div onClick={e => e.stopPropagation()} role="dialog" aria-label="คิวหน้าร้าน" style={{ background: '#f1f1f1', borderRadius: 16, width: '100%', maxWidth: 1200, display: 'flex', flexDirection: 'column', overflow: 'hidden', fontFamily: 'inherit', color: '#141414' }}>
         <div style={{ background: '#fff', borderBottom: '1px solid #e4e4e4', padding: '0.7rem 1rem', display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <Ticket size={22} color="#c8102e" /><b style={{ fontSize: '1.15rem' }}>คิวหน้าร้าน</b>
-          <span style={{ marginLeft: 'auto' }} />
+          <Ticket size={22} color="#c8102e" style={{ flexShrink: 0 }} /><b style={{ fontSize: '1.15rem', whiteSpace: 'nowrap' }}>คิวหน้าร้าน</b>
+          {/* ปุ่มชุดนี้ขึ้นบรรทัดใหม่เองได้บนจอแคบ (มือถือแนวตั้ง) — ปุ่มปิดอยู่มุมขวาเสมอ */}
+          <div style={{ marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '0.4rem', minWidth: 0 }}>
           <button style={btn(sound ? '#ede9fe' : '#f1f1f1', sound ? '#6d28d9' : '#5a5a5a')} onClick={toggleSound} title="เสียงเรียกคิวที่เครื่องนี้">
             {sound ? <Volume2 size={16} /> : <VolumeX size={16} />} เสียงที่เครื่องนี้: {sound ? 'เปิด' : 'ปิด'}
           </button>
           <button style={btn('#141414')} onClick={() => window.open(queueBoardUrl(branchId), 'queue-board')}><Monitor size={16} /> เปิดจอเรียกคิว</button>
-          <button style={btn('#fff', '#141414', { border: '1px solid #d0d0d0', padding: '0.45rem' })} onClick={onClose} aria-label="ปิด"><X size={20} /></button>
+          </div>
+          <button style={btn('#fff', '#141414', { border: '1px solid #d0d0d0', padding: '0.45rem' })} onClick={onClose} aria-label="ปิด"><X size={20} style={{ flexShrink: 0 }} /></button>
         </div>
         {sound && typeof window !== 'undefined' && window.speechSynthesis && (
           <div style={{ background: thaiVoiceAvailable() ? '#faf5ff' : '#fdf2f4', borderBottom: '1px solid #ede9fe', padding: '0.4rem 1rem', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -159,7 +161,7 @@ export default function QueuePanel({ branchId, tables = [], onSeat, onClose, sta
         )}
         <div style={{ flex: 1, overflow: 'auto', display: 'flex', gap: '1rem', padding: '1rem', flexWrap: 'wrap' }}>
           <div style={{ flex: '1 1 560px', minWidth: 0 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginBottom: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(76px, 1fr))', gap: 10, marginBottom: 12 }}>
               {stat(stats.waiting ?? '-', 'รอเรียก')}
               {stat(stats.avgWait != null ? `${stats.avgWait} นาที` : '-', 'รอเฉลี่ยวันนี้')}
               {stat(stats.issued ?? '-', 'ออกบัตรวันนี้')}
