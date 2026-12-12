@@ -35,3 +35,6 @@ print-queue-config.json
 
 # ไฟล์ดาวน์โหลด Print Server — สร้างเองตอน build (scripts/build-print-server-package.mjs)
 public/downloads/
+
+# ไฟล์ชั่วคราวของ Supabase CLI (สร้างเองตอน deploy)
+supabase/.temp/
