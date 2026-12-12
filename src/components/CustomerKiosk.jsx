@@ -11,6 +11,7 @@ import { categoryVisibleFor, menuVisibleFor } from '../utils/categoryVisibility'
 import { isTimedMenu } from '../utils/timePricing';
 import { resolveNoteConfig, getPriceOptions, bundledWithPopups } from '../utils/popupConfig';
 import { priceForSaleType } from '../utils/salePricing';
+import { zoneForTable, adjustMenu } from '../utils/tableZones';
 import { crmEnabled, lookupMember, crmCall, newCouponRef } from '../utils/crm';
 import KioskBanner from './KioskBanner';
 import { LOGO_WIDE, BANNER_CLOSED_KEY, resolveBanner, activeSlides, hasPromoSlides } from '../utils/banner';
@@ -342,7 +343,7 @@ const shrinkSlip = (file) => new Promise((resolve, reject) => {
 // เลขบิลแบบสั้นสำหรับเรียกรับ: UHC-261206-#052 → #052
 const shortBillNo = (no) => { const m = /-(#\d+)$/.exec(String(no || '')); return m ? m[1] : String(no || ''); };
 
-const CustomerKiosk = ({ liveMenu: rawMenu = [], categories = [], settings = {}, onTableOrder, onRequestPayment, onCancelPayment, onCheckPayment, onVerifySlip, lang: initialLang = 'th', tables = [], branchId = '', shopName = '', kioskClosed = null }) => {
+const CustomerKiosk = ({ liveMenu: menuIn = [], categories = [], settings = {}, onTableOrder, onRequestPayment, onCancelPayment, onCheckPayment, onVerifySlip, lang: initialLang = 'th', tables = [], tablesLayout = null, branchId = '', shopName = '', kioskClosed = null }) => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   // QR โต๊ะมีเลขโต๊ะในลิงก์ (ส่งไปหลังบ้านให้พนักงานรู้โต๊ะ แต่ไม่แสดงให้ลูกค้าเห็น)
@@ -358,6 +359,12 @@ const CustomerKiosk = ({ liveMenu: rawMenu = [], categories = [], settings = {},
   const [draftRaw] = useState(() => readKioskDraft(draftBranch));
   const draft = draftRaw && !draftRaw.expired ? draftRaw : null;
   const [tableNo, setTableNo] = useState(takeawayMode ? '' : (tableParam || (draftRaw && draftRaw.tableNo) || ''));
+  // ราคาประจำโซนของโต๊ะนี้ (หลังบ้าน > จัดโต๊ะ › โซน) — QR กลับบ้านที่เคาน์เตอร์ไม่ผูกโต๊ะ ไม่ปรับ
+  // เซิร์ฟเวอร์ตรวจราคาด้วยกติกาเดียวกัน (supabase/functions/pos/_lib/kioskPricing.js)
+  const kioskZone = takeawayMode ? null : zoneForTable(tablesLayout || tables, tableNo);
+  const kioskZoneKey = kioskZone ? `${kioskZone.adjustType}:${kioskZone.adjustValue}` : '';
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const rawMenu = useMemo(() => adjustMenu(menuIn, kioskZone), [menuIn, kioskZoneKey]);
   // ร้านปิดรับออเดอร์ QR นี้อยู่ไหม (มากับ getStatic ทุก 1 นาที · เซิร์ฟเวอร์ปฏิเสธตอนเริ่มจ่ายด้วย)
   const [serverClosed, setServerClosed] = useState(false);
   const qrClosedHere = serverClosed || !!(kioskClosed && (takeawayMode

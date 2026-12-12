@@ -46,7 +46,7 @@ const POST_ACTIONS = {
     const branchId = await branchForWrite(data);
     const closed = await kioskClosedReason(branchId, { tableNumber: data.tableNumber });
     if (closed) return { success: false, kioskClosed: true, error: closed };
-    const priced = await priceKioskOrder(data.items, branchId, { couponIds: data.couponIds, couponDiscount: data.couponDiscount, memberId: data.memberId, claimedTotal: data.total });
+    const priced = await priceKioskOrder(data.items, branchId, { tableNumber: data.tableNumber, couponIds: data.couponIds, couponDiscount: data.couponDiscount, memberId: data.memberId, claimedTotal: data.total });
     if (!priced.success) return priced;
     if (priced.check.problems.length) return { success: false, priceMismatch: true, error: 'ราคาไม่ตรงกับเมนู: ' + priced.check.problems.join(' · ') };
     const order = { ...data, items: priced.items, total: priced.total, couponDiscount: priced.couponDiscount };
@@ -58,7 +58,7 @@ const POST_ACTIONS = {
     const takeaway = !!data.takeawayQr;
     const closed = await kioskClosedReason(branchId, { takeaway, tableNumber: data.tableNumber });
     if (closed) return { success: false, kioskClosed: true, error: closed };
-    const priced = await priceKioskOrder(data.items, branchId, { takeaway, claimedTotal: data.total });
+    const priced = await priceKioskOrder(data.items, branchId, { takeaway, tableNumber: takeaway ? '' : data.tableNumber, claimedTotal: data.total });
     if (!priced.success) return priced;
     if (priced.check.problems.length) return { success: false, priceMismatch: true, error: 'ราคาไม่ตรงกับเมนูล่าสุด กรุณารีเฟรชหน้าแล้วสั่งใหม่' };
     return write.kioskTableOrder({ ...data, branchId, items: priced.items });

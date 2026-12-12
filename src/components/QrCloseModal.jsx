@@ -1,12 +1,18 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { API_URL } from '../utils/api';
+import { zonesOf, tablesOnly } from '../utils/tableZones';
 
 // ── หน้าขาย › เพิ่มเติม › ปิดรับออเดอร์ QR ──
 // ปิดชั่วคราวตอนร้านยุ่ง/ครัวไม่ทัน/ใกล้ปิดร้าน — ลูกค้าที่สแกน QR เห็นข้อความ "ปิดรับออเดอร์ชั่วคราว กรุณาสั่งกับพนักงาน"
 // บันทึกทันทีที่แตะ (เฉพาะสาขานี้) · ข้ามวันยังปิดอยู่จนกว่าจะกดเปิด · ลูกค้าที่อยู่หน้า QR ชำระเงินแล้วจ่ายต่อได้
 // state = { table, takeaway, tables: [ชื่อโต๊ะ] } | null (เปิดรับปกติ)
-const qrTablesOf = (tables) => (Array.isArray(tables) ? tables : []).filter(t => t && t.active !== false && t.zone !== 'Delivery' && String(t.name || '').trim());
+// tables = ผังเต็มของสาขา (มีแถวโซน) — โซนประเภทเดลิเวอรี่ไม่มี QR
+const qrTablesOf = (tables) => {
+  const zones = zonesOf(tables);
+  return tablesOnly(tables).filter(t => t && t.active !== false && String(t.name || '').trim()
+    && ((zones.find(z => z.id === String(t.zone || 'DineIn')) || {}).kind !== 'delivery'));
+};
 
 export default function QrCloseModal({ state, tables = [], branchName = '', lang = 'th', onChanged, onClose }) {
   const t = (th, en) => (lang === 'th' ? th : en);

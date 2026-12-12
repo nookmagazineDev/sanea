@@ -83,6 +83,8 @@ export async function kioskPaymentRequest(data) {
   // ยอด 0 ผ่านได้เมื่อราคาตามเมนูรวมได้ 0 จริง (เมนูราคา 0 / ป๊อปอัพฟรี / ของแถม / คูปองครอบคลุม) — ราคาที่ปลอมมาจะติดธงให้พนักงานเห็น
   const priced = await priceKioskOrder(sentItems, branchId, {
     takeaway: data.takeawayQr === true || String(data.dining || '') === 'ห่อกลับบ้าน',
+    // ราคาโซนของโต๊ะ — QR กลับบ้านที่เคาน์เตอร์ไม่ผูกโต๊ะ
+    tableNumber: data.takeawayQr === true ? '' : data.tableNumber,
     couponIds: data.couponIds, couponDiscount: data.couponDiscount, memberId: data.memberId, claimedTotal
   });
   if (!priced.success) return priced;

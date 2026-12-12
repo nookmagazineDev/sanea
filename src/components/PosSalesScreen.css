@@ -478,3 +478,19 @@
 .pos2-line-stock { font-size: 0.72rem; font-weight: 800; margin-top: 3px; }
 .pos2-line-stock.low { color: #8e0b20; }
 .pos2-line-stock.out { color: #b91c1c; }
+
+/* ── ปุ่มโซน (ตั้งโซน/สี/ราคาได้ที่หลังบ้าน > จัดโต๊ะ) ── */
+.pos2-zone-btn { background: #fff; }
+.pos2-zone-count {
+  font-size: 0.7rem; font-weight: 900; min-width: 1.2rem; text-align: center;
+  padding: 0 0.3rem; border-radius: 999px; background: rgba(0,0,0,0.08);
+}
+.pos2-zone-btn.primary .pos2-zone-count { background: rgba(255,255,255,0.25); }
+.pos2-zone-price {
+  font-size: 0.68rem; font-weight: 900; padding: 0.05rem 0.35rem; border-radius: 6px;
+  background: #fff4d6; color: #92400e;
+}
+.pos2-cart-zone-price {
+  margin-left: 0.4rem; font-size: 0.7rem; font-weight: 900; padding: 0.05rem 0.4rem; border-radius: 6px;
+  background: #fff4d6; color: #92400e;
+}
