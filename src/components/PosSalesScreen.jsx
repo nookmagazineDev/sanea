@@ -19,7 +19,8 @@ import { useTimedSessions, timedApi, printTimerTicket, notifyTimedChanged } from
 import { isTimedMenu, perBlockLabel } from '../utils/timePricing';
 import SoldOutModal from './SoldOutModal';
 import QrCloseModal from './QrCloseModal';
-import { SALE_TYPES, sameTable, readTablesConfig, priceTypeForTable, saleTypesForTable, isQrTakeawayTable, shortBillNo } from '../utils/salePricing';
+import { SALE_TYPES, sameTable, readTablesConfig, readTablesLayout, priceTypeForTable, saleTypesForTable, isQrTakeawayTable, shortBillNo } from '../utils/salePricing';
+import { zonesOf, adjustLabel } from '../utils/tableZones';
 import { categoryVisibleFor, menuVisibleFor } from '../utils/categoryVisibility';
 import './PosSalesScreen.css';
 import { menuCategoryLookup, discountAmount as calcDiscount } from '../utils/discount';
@@ -98,9 +99,12 @@ const PosSalesScreen = ({
 
   // ── โต๊ะที่ตั้งค่าไว้หลังบ้าน (แหล่งเดียวกับหน้าเลือกโต๊ะ) ──
   const [configuredTables, setConfiguredTables] = useState([]);
+  // โซนที่ตั้งไว้หลังบ้าน > จัดโต๊ะ (ปุ่มโซนเรียงตามนี้)
+  const [layoutZones, setLayoutZones] = useState([]);
   useEffect(() => {
     const saved = readTablesConfig();
     if (saved.length > 0) setConfiguredTables(saved);
+    setLayoutZones(zonesOf(readTablesLayout()));
   }, []);
 
   // ช่องบิลที่ลูกค้าสแกน QR สั่งกลับบ้านและจ่ายแล้ว (ชื่อช่อง = เลขบิล) — ขึ้นเองหน้าโซนห่อกลับบ้าน เรียงตามเลขบิล
@@ -108,14 +112,32 @@ const PosSalesScreen = ({
   const qrTakeawayTiles = useMemo(() => [...new Set(tableOrders
     .map(o => String(o.TableNumber || '').trim()).filter(isQrTakeawayTable))].sort(), [tableOrders]);
 
+  // ปุ่มโซน: { key, label, color, price } ตามลำดับที่ตั้งไว้หลังบ้าน
+  // ช่องบิล QR กลับบ้านไปอยู่โซนห่อกลับบ้านโซนแรก (โซน Takehome เดิมก่อน)
+  const zoneButtons = useMemo(() => {
+    if (configuredTables.length === 0) {
+      return [
+        { key: 'DineIn',   label: t('ทานที่ร้าน', 'Dine-in') },
+        { key: 'Takehome', label: t('ห่อกลับบ้าน', 'Takeaway') },
+        { key: 'Delivery', label: 'Delivery' },
+        { key: 'VIP',      label: 'VIP' }
+      ];
+    }
+    return layoutZones.map(z => ({ key: z.id, label: z.name, color: z.color, price: adjustLabel(z), kind: z.kind }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configuredTables, layoutZones, lang]);
+
   const zones = useMemo(() => {
     if (configuredTables.length > 0) {
-      return {
-        DineIn:   configuredTables.filter(x => x.zone === 'DineIn' || !x.zone).map(x => x.name),
-        Takehome: [...qrTakeawayTiles, ...configuredTables.filter(x => x.zone === 'Takehome').map(x => x.name)],
-        Delivery: configuredTables.filter(x => x.zone === 'Delivery').map(x => x.name),
-        VIP:      configuredTables.filter(x => x.zone === 'VIP').map(x => x.name)
-      };
+      const out = {};
+      layoutZones.forEach(z => { out[z.id] = []; });
+      configuredTables.forEach(x => {
+        const id = String(x.zone || 'DineIn');
+        (out[id] = out[id] || []).push(x.name);
+      });
+      const takeZone = (layoutZones.find(z => z.id === 'Takehome' && z.kind === 'takehome') || layoutZones.find(z => z.kind === 'takehome') || { id: 'Takehome' }).id;
+      out[takeZone] = [...qrTakeawayTiles, ...(out[takeZone] || [])];
+      return out;
     }
     return {
       DineIn:   Array.from({ length: 16 }, (_, i) => String(i + 1)),
@@ -123,23 +145,30 @@ const PosSalesScreen = ({
       Delivery: ['LineMan', 'Grab', 'Shopee'],
       VIP:      []
     };
-  }, [configuredTables, qrTakeawayTiles]);
+  }, [configuredTables, layoutZones, qrTakeawayTiles]);
 
   const [zone, setZone] = useState('DineIn');
   const tablesInZone = zones[zone] || [];
 
   // เปิดมาให้เห็นโซนของโต๊ะที่กำลังคีย์อยู่ และกันค้างอยู่โซนที่ไม่มีโต๊ะเลย
   useEffect(() => {
-    const order = ['DineIn', 'Takehome', 'Delivery', 'VIP'];
+    const order = Object.keys(zones);
     const zoneOfCurrent = order.find(z => (zones[z] || []).some(n => sameTable(n, tableNumber)));
     if (zoneOfCurrent) { setZone(zoneOfCurrent); return; }
     if ((zones[zone] || []).length === 0) {
-      const firstFilled = order.find(z => (zones[z] || []).length > 0);
+      const firstFilled = zoneButtons.map(b => b.key).find(z => (zones[z] || []).length > 0);
       if (firstFilled) setZone(firstFilled);
     }
     // เจตนาไม่ใส่ zone ใน deps — ไม่งั้นจะเด้งกลับทุกครั้งที่ผู้ใช้กดสลับโซนเอง
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zones, tableNumber]);
+
+  // โซนของโต๊ะที่เปิดอยู่ (ไว้โชว์ป้ายราคาโซนที่ตะกร้า)
+  const currentZoneBtn = useMemo(() => {
+    if (!tableNumber) return null;
+    const id = Object.keys(zones).find(z => (zones[z] || []).some(n => sameTable(n, tableNumber)));
+    return zoneButtons.find(b => b.key === id) || null;
+  }, [zones, zoneButtons, tableNumber]);
 
   // สถานะโต๊ะ: ว่าง / มีลูกค้า / ค้างเกิน 90 นาที / จ่ายมาแล้วจากคีออส
   // รายการที่ Status = 'paid' คือลูกค้าสแกน QR สั่งเองและโอนมาแล้ว — โต๊ะยังมีคนนั่งอยู่
@@ -965,18 +994,19 @@ const PosSalesScreen = ({
                 <span><i className="pos2-dot-prepaid" />{t('ลูกค้าจ่ายเองแล้ว', 'Paid via kiosk')}</span>
               </div>
               <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                {[
-                  { key: 'DineIn',   label: t('ทานที่ร้าน', 'Dine-in') },
-                  { key: 'Takehome', label: t('ห่อกลับบ้าน', 'Takeaway') },
-                  { key: 'Delivery', label: t('Delivery', 'Delivery') },
-                  { key: 'VIP',      label: 'VIP' }
-                ].filter(z => (zones[z.key] || []).length > 0).map(z => (
+                {zoneButtons.filter(z => (zones[z.key] || []).length > 0).map(z => (
                   <button
                     key={z.key}
-                    className={`pos2-btn ${zone === z.key ? 'primary' : ''}`}
+                    data-testid="pos-zone-btn"
+                    className={`pos2-btn pos2-zone-btn ${zone === z.key ? 'primary' : ''}`}
+                    style={z.color ? (zone === z.key
+                      ? { background: z.color, borderColor: z.color, color: '#fff' }
+                      : { borderColor: z.color, color: z.color }) : undefined}
                     onClick={() => setZone(z.key)}
                   >
                     {z.label}
+                    <span className="pos2-zone-count">{(zones[z.key] || []).length}</span>
+                    {z.price && <span className="pos2-zone-price">{z.price}</span>}
                   </button>
                 ))}
                 <button className="pos2-btn" onClick={onRefresh} disabled={isRefreshing} title={t('รีเฟรช', 'Refresh')}>
@@ -1085,7 +1115,12 @@ const PosSalesScreen = ({
         <aside className="pos2-cart">
           {/* เลขโต๊ะของบิลที่กำลังคีย์อยู่ — กันคีย์ผิดโต๊ะเวลาสายตาอยู่ที่แผงขวา */}
           <div className={`pos2-cart-table ${tableNumber ? '' : 'empty'}`}>
-            <span className="pos2-cart-table-label">{takeawayTile ? `🛍️ ${t('กลับบ้าน (QR)', 'Take-away QR')}` : `🪑 ${t('โต๊ะ', 'Table')}`}</span>
+            <span className="pos2-cart-table-label">
+              {takeawayTile ? `🛍️ ${t('กลับบ้าน (QR)', 'Take-away QR')}` : `🪑 ${currentZoneBtn && currentZoneBtn.color ? `${currentZoneBtn.label} · ` : ''}${t('โต๊ะ', 'Table')}`}
+              {!takeawayTile && currentZoneBtn && currentZoneBtn.price && (
+                <span className="pos2-cart-zone-price" data-testid="pos-zone-price" title={t('ราคาของโซนนี้ ปรับจากราคาเมนู', 'Zone price adjustment')}>{currentZoneBtn.price}</span>
+              )}
+            </span>
             <span className="pos2-cart-table-no" title={takeawayTile ? tableNumber : undefined}>
               {takeawayTile ? `${t('บิล', 'Bill')} ${shortBillNo(tableNumber)}` : (tableNumber || t('ยังไม่ได้เลือก', 'not selected'))}
             </span>

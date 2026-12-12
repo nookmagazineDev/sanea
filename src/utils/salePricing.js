@@ -12,14 +12,18 @@ export const SALE_TYPES = [
 export const sameTable = (a, b) =>
   String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
-// โต๊ะที่ตั้งค่าไว้หลังบ้าน (หน้าจัดการโต๊ะเขียนลง localStorage ตัวนี้)
-export const readTablesConfig = () => {
+// ผังโต๊ะทั้งก้อนที่หน้าจัดการโต๊ะเขียนลง localStorage (มีแถวโซน '__zones__' ปนอยู่ — ดู utils/tableZones.js)
+export const readTablesLayout = () => {
   try {
     const saved = JSON.parse(localStorage.getItem('pos_tables_config') || '[]');
-    if (Array.isArray(saved) && saved.length > 0) return saved.filter(x => x.active !== false);
-  } catch { /* ยังไม่ได้ตั้งค่า → ให้ผู้เรียกใช้ค่าเริ่มต้นของตัวเอง */ }
+    if (Array.isArray(saved)) return saved;
+  } catch { /* ยังไม่ได้ตั้งค่า */ }
   return [];
 };
+
+// โต๊ะที่ตั้งค่าไว้หลังบ้าน (เฉพาะโต๊ะที่เปิดใช้งาน ไม่รวมแถวโซน)
+export const readTablesConfig = () =>
+  readTablesLayout().filter(x => x && x.active !== false && x.id !== '__zones__');
 
 // ชุดราคาที่ควรใช้เมื่อเลือกโต๊ะนั้น ๆ — โต๊ะแต่ละตัวตั้ง priceTier ไว้ตัวเดียว
 // ยังไม่ได้ตั้งค่าโต๊ะไว้ ให้เดาจากชื่อโต๊ะแทน (Takehome 1 / LineMan / Grab ฯลฯ)

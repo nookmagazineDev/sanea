@@ -9,10 +9,11 @@
 //     แต่ใช้ราคาตามเมนูแทน และติดธง priceCheck ให้การ์ดของพนักงานขึ้นสีแดง
 //
 // ราคา 0 บาทผ่านได้เมื่อเป็นของจริง: เมนูที่ตั้งราคา 0 · ตัวเลือกในป๊อปอัพที่ตั้งว่าฟรี · ของแถมที่ผูกกับเมนู · คูปองครอบคลุมทั้งบิล
-import { getMenuRows, getCategoryRows } from './read.js';
+import { getMenuRows, getCategoryRows, getBranchTables } from './read.js';
 import { getMenuBranchRows, applyBranchMenu } from './menuBranch.js';
 import { markStockOut } from './menuStock.js';
 import { isTimedMenu } from './shared/timePricing.js';
+import { zoneForTable, adjustMenu } from './shared/tableZones.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const MAX_LINES = 200;
@@ -81,21 +82,27 @@ function bundledIds(menu) {
   return out;
 }
 
-async function branchMenu(branchId) {
-  const [rawMenu, categories, rows] = await Promise.all([getMenuRows(), getCategoryRows().catch(() => []), getMenuBranchRows(branchId)]);
+// tableNumber = โต๊ะที่สั่ง (ว่าง = QR กลับบ้านที่เคาน์เตอร์) → ราคาปรับตามโซนของโต๊ะ (src/utils/tableZones.js กติกาเดียวกับหน้าลูกค้า)
+async function branchMenu(branchId, tableNumber = '') {
+  const [rawMenu, categories, rows, layouts] = await Promise.all([
+    getMenuRows(), getCategoryRows().catch(() => []), getMenuBranchRows(branchId),
+    tableNumber ? getBranchTables().catch(() => ({})) : Promise.resolve({})
+  ]);
+  const zone = tableNumber ? zoneForTable(layouts[branchId], tableNumber) : null;
   // สต็อกหมด = สั่งไม่ได้ (ตรวจซ้ำตอนจ่าย เผื่อหน้าลูกค้าเปิดค้างไว้ก่อนของหมด)
-  return { menu: await markStockOut(applyBranchMenu(rawMenu, rows, [], branchId), branchId), categories };
+  const menu = await markStockOut(applyBranchMenu(rawMenu, rows, [], branchId), branchId);
+  return { menu: adjustMenu(menu, zone), categories };
 }
 
 const money = (n) => `฿${round2(n).toLocaleString('en-US')}`;
 
 // items = ตะกร้าจากหน้าลูกค้า ({ food, quantity, allPopups[] } — food.price = ราคาต่อชิ้นรวมตัวเลือกแล้ว)
 // คืน { success:false, error } = ปฏิเสธ · { success:true, items, total, couponDiscount, check } = ใช้ items/total นี้แทนของที่ส่งมา
-export async function priceKioskOrder(items, branchId, { takeaway = false, couponIds, couponDiscount, memberId, claimedTotal } = {}) {
+export async function priceKioskOrder(items, branchId, { takeaway = false, tableNumber = '', couponIds, couponDiscount, memberId, claimedTotal } = {}) {
   if (!Array.isArray(items) || items.length === 0) return { success: false, error: 'ไม่มีรายการอาหาร' };
   if (items.length > MAX_LINES) return { success: false, error: 'รายการในตะกร้ามากเกินไป' };
 
-  const { menu, categories } = await branchMenu(branchId);
+  const { menu, categories } = await branchMenu(branchId, String(tableNumber || '').trim());
   const byId = new Map(menu.map(m => [String(m.id), m]));
   const free = freePopupIds(menu, categories);
   const bundled = bundledIds(menu);

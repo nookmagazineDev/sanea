@@ -50,7 +50,8 @@ const LiquorStorage = lazy(() => import('./components/LiquorStorage'));
 const StaffStockCount = lazy(() => import('./components/StaffStockCount'));
 const CustomerKiosk = lazy(() => import('./components/CustomerKiosk'));
 import { resolvePopupSource, flattenPopupConfig, getPriceOptions, categoryDining, resolveNoteConfig, isSetMenu } from './utils/popupConfig';
-import { priceForSaleType, readTablesConfig, isQrTakeawayTable, sameTable } from './utils/salePricing';
+import { priceForSaleType, readTablesConfig, readTablesLayout, isQrTakeawayTable, sameTable } from './utils/salePricing';
+import { tablesOnly, zoneForTable, adjustMenu } from './utils/tableZones';
 import { fetchTableTimers } from './utils/timed';
 import { categoryVisibleFor } from './utils/categoryVisibility';
 import './index.css';
@@ -85,10 +86,11 @@ const DEFAULT_ADMIN = { id: 'admin', username: 'admin', branch: 'admin', canChec
 // ส่งแบบ flattened: ชื่อมี (xN) ต่อท้ายให้เครื่องอ่านจำนวนออก และยัดตัวเลือก/หมายเหตุ
 // ลง subItems เพื่อให้ครัวเห็นครบ (เช่น "📝 ไม่ใส่ผัก")
 // ประเภทของโต๊ะตามโซนในผังโต๊ะ → หัวใบครัว (ทานที่ร้าน / ห่อกลับบ้าน / Delivery)
-const ZONE_DINING = { Takehome: 'ห่อกลับบ้าน', Delivery: 'Delivery' };
+// tables = ผังเต็มของสาขา (มีแถวโซน) — ประเภทโซน (kind) ตั้งได้ที่หลังบ้าน > จัดโต๊ะ
+const KIND_DINING = { takehome: 'ห่อกลับบ้าน', delivery: 'Delivery' };
 const diningForTable = (tables, tableNo) => {
-  const t = (Array.isArray(tables) ? tables : []).find(x => String(x.name) === String(tableNo));
-  return (t && ZONE_DINING[t.zone]) || '';
+  const z = zoneForTable(tables, tableNo);
+  return (z && KIND_DINING[z.kind]) || '';
 };
 
 const buildKitchenOrder = (rows, tableNo, id, timestamp, dining = '') => ({
@@ -386,7 +388,10 @@ function App() {
   // ผังโต๊ะของสาขาสำหรับหน้าลูกค้า (เข้าจากหน้าแรกโดยไม่มีเลขโต๊ะ → ลูกค้าเลือกโต๊ะเอง)
   // ชื่อร้านของสาขานี้ (ตั้งที่หลังบ้าน > สาขา ค่าเดียวกับหัวใบเสร็จ) ใช้บนรูป QR ที่ลูกค้าบันทึก
   const kioskShopName = (() => { const b = branches.find(x => String(x.id) === String(tablesBranch)); return b ? String(b.name || b.id || '') : ''; })();
-  const kioskTables = (branchTables && Array.isArray(branchTables[tablesBranch]) && branchTables[tablesBranch]) || readTablesConfig();
+  // kioskLayout = ผังเต็ม (โต๊ะ + แถวโซน) ไว้หาโซน/ราคาโซนของโต๊ะ · kioskTables = เฉพาะโต๊ะ
+  const kioskLayout = (branchTables && Array.isArray(branchTables[tablesBranch]) && branchTables[tablesBranch]) || readTablesLayout();
+  const kioskTables = (branchTables && Array.isArray(branchTables[tablesBranch]) && branchTables[tablesBranch])
+    ? tablesOnly(kioskLayout) : readTablesConfig();
   // ตัวดึงข้อมูลถูกเรียกจาก setInterval ที่ผูกไว้ตั้งแต่เปิดแอป — ต้องอ่านสาขาปัจจุบันผ่าน ref
   const branchKeyRef = React.useRef(branchKey);
   branchKeyRef.current = branchKey;
@@ -799,6 +804,15 @@ function App() {
     setCart([]);
   }, [tableNumber]);
 
+  // ── ราคาประจำโซนของโต๊ะที่เปิดอยู่ (หลังบ้าน > จัดโต๊ะ › โซน: บวก/ลด % หรือบาท) ──
+  // เมนูทั้งชุดที่หน้าขายเห็นถูกปรับราคาก่อน ราคาในตะกร้า/บิลจึงเป็นราคาโซนตั้งแต่กดเมนู
+  const posZone = zoneForTable(kioskLayout, tableNumber);
+  const posZoneKey = posZone ? `${posZone.adjustType}:${posZone.adjustValue}` : '';
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const posMenu = React.useMemo(() => adjustMenu(liveMenu, posZone), [liveMenu, posZoneKey]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const posAllMenu = React.useMemo(() => adjustMenu(allMenu.length > 0 ? allMenu : liveMenu, posZone), [allMenu, liveMenu, posZoneKey]);
+
   // ราคาที่เมนูตั้งไว้สำหรับ "ประเภทลูกค้า/ช่องทาง" ที่เลือกอยู่ — ไม่ได้ตั้งไว้คืน null
   const priceForCustomerType = (food) => priceForSaleType(getPriceOptions(food), customerType);
 
@@ -1145,7 +1159,7 @@ function App() {
     // ── พิมพ์ใบครัวหลังบันทึกสำเร็จ ──
     // แยกใบไปตามเครื่องพิมพ์ที่ตั้งไว้ในแต่ละเมนู (printerId) ไม่ได้ตั้งก็ตกไปเครื่องประเภทครัว
     if (getPrinters().length > 0) {
-      printKitchenOrder(buildKitchenOrder(newLocalItems, sentTable, sessionId, timestamp, diningForTable(kioskTables, sentTable)), allMenu)
+      printKitchenOrder(buildKitchenOrder(newLocalItems, sentTable, sessionId, timestamp, diningForTable(kioskLayout, sentTable)), allMenu)
         .then(res => {
           logActivity({ kind: res.success ? 'kitchen_print' : 'kitchen_print_fail', branchId: branchKey, tableNo: String(sentTable || ''), sessionId, staff: currentUser?.username || '',
             items: kitchenItems(newLocalItems), detail: res.success ? `${res.printed ?? ''}/${res.total ?? ''} ใบ` : (res.error || 'ไม่ทราบสาเหตุ') });
@@ -1280,7 +1294,7 @@ function App() {
       setSaveAlert({ type: 'error', msg: '⚠️ รายการนี้พิมพ์ใบครัวไปแล้ว (พิมพ์ได้ครั้งเดียว) — ถ้าใบหายให้ผู้จัดการพิมพ์สำเนา' });
       return;
     }
-    const dining = diningForTable(kioskTables, tableNumber);
+    const dining = diningForTable(kioskLayout, tableNumber);
     const base = buildKitchenOrder(retryRows, tableNumber, (copy ? 'copy-' : 'retry-') + Date.now(), getThaiTimeISO(), dining);
     // Print Server รุ่นเก่าไม่รู้จัก copy → หัวใบตัวใหญ่ (dining) ขึ้น "สำเนา ไม่ต้องทำเพิ่ม" แทน · รุ่นใหม่ใช้ copyDining
     const order = copy ? { ...base, copy: true, copyDining: dining, dining: 'สำเนา ไม่ต้องทำเพิ่ม' } : base;
@@ -1690,7 +1704,7 @@ function App() {
     const staff = currentUser?.username || '';
     const order = buildKitchenOrder([item], tbl, 'cancel-' + Date.now(), getThaiTimeISO(), 'ยกเลิกรายการ');
     order.items = order.items.map(it => ({ ...it, subItems: [...it.subItems, `เหตุผลยกเลิก: ${reason}`] }));
-    order.cancel = { reason, staff, orderedAt: item.Timestamp || null, dining: diningForTable(kioskTables, tbl) };
+    order.cancel = { reason, staff, orderedAt: item.Timestamp || null, dining: diningForTable(kioskLayout, tbl) };
     let res;
     try { res = await printKitchenOrder(order, allMenu); }
     catch (err) { res = { success: false, error: String(err.message || err) }; }
@@ -2008,8 +2022,8 @@ function App() {
             }}
           />
         } />
-        <Route path="/kiosk" element={<CustomerKiosk liveMenu={liveMenu} categories={categories} settings={checkoutSettings} onTableOrder={handleKioskTableOrder} onSendOrder={handleKioskSendOrder} onRequestPayment={handleKioskPaymentRequest} onCancelPayment={handleKioskPaymentCancel} onCheckPayment={checkKioskPayment} onVerifySlip={handleKioskVerifySlip} lang={lang} tables={kioskTables} branchId={branchKey} shopName={kioskShopName} kioskClosed={kioskClosed} />} />
-        <Route path="/self-order" element={<CustomerKiosk liveMenu={liveMenu} categories={categories} settings={checkoutSettings} onTableOrder={handleKioskTableOrder} onSendOrder={handleKioskSendOrder} onRequestPayment={handleKioskPaymentRequest} onCancelPayment={handleKioskPaymentCancel} onCheckPayment={checkKioskPayment} onVerifySlip={handleKioskVerifySlip} lang={lang} tables={kioskTables} branchId={branchKey} shopName={kioskShopName} kioskClosed={kioskClosed} />} />
+        <Route path="/kiosk" element={<CustomerKiosk liveMenu={liveMenu} categories={categories} settings={checkoutSettings} onTableOrder={handleKioskTableOrder} onSendOrder={handleKioskSendOrder} onRequestPayment={handleKioskPaymentRequest} onCancelPayment={handleKioskPaymentCancel} onCheckPayment={checkKioskPayment} onVerifySlip={handleKioskVerifySlip} lang={lang} tables={kioskTables} tablesLayout={kioskLayout} branchId={branchKey} shopName={kioskShopName} kioskClosed={kioskClosed} />} />
+        <Route path="/self-order" element={<CustomerKiosk liveMenu={liveMenu} categories={categories} settings={checkoutSettings} onTableOrder={handleKioskTableOrder} onSendOrder={handleKioskSendOrder} onRequestPayment={handleKioskPaymentRequest} onCancelPayment={handleKioskPaymentCancel} onCheckPayment={checkKioskPayment} onVerifySlip={handleKioskVerifySlip} lang={lang} tables={kioskTables} tablesLayout={kioskLayout} branchId={branchKey} shopName={kioskShopName} kioskClosed={kioskClosed} />} />
 
         <Route path="/table-orders" element={
           !tableNumber ? <Navigate to="/index" replace /> :
@@ -2045,7 +2059,7 @@ function App() {
               tableNumber={tableNumber}
               onSelectTable={setTableNumber}
               tableOrders={tableOrders}
-              liveMenu={liveMenu}
+              liveMenu={posMenu}
               categories={categories}
               itemInCategory={itemInCategory}
               activeCategory={activeCategory}
@@ -2095,7 +2109,7 @@ function App() {
               }}
               // หน้าขาย › เพิ่มเติม › ปิดรับออเดอร์ QR
               kioskClosed={kioskClosed}
-              qrTables={kioskTables}
+              qrTables={kioskLayout}
               onKioskClosedChanged={(state) => { setKioskClosed(state || null); fetchStaticFromSheet(); }}
             onOpenKiosk={() => window.open(`/kiosk?table=${tableNumber}`, '_blank')}
           />
@@ -2171,7 +2185,7 @@ function App() {
         <BundleOrderWizard
           food={selectedFood}
           lang={lang}
-          liveMenu={allMenu.length > 0 ? allMenu : liveMenu}
+          liveMenu={posAllMenu}
           categories={allCategories.length > 0 ? allCategories : categories}
           basePrice={Number(resolvePrice(selectedFood)?.price) || 0}
           askDining={false}
