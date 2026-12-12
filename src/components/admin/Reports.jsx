@@ -4,6 +4,7 @@ import { API_URL } from '../../utils/api';
 import TaxInvoiceModal from './TaxInvoiceModal';
 import { getReceiptHeader } from '../../utils/printServer';
 import { vatSplit } from '../../utils/dailyClosePrint';
+import { downloadExcel } from '../../utils/excelExport';
 
 const TABS = [
   { key: 'daily',   label: 'สรุปประจำวัน',       icon: <TrendingUp size={15} /> },
@@ -61,33 +62,28 @@ const parseItemQty = (detail) => {
   return { name, qty };
 };
 
-// ─── CSV export helper (ไม่ต้องใช้ library — Excel เปิดได้) ─
-const esc = (v) => {
-  const s = String(v ?? '');
-  return (s.includes(',') || s.includes('"') || s.includes('\n'))
-    ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
-const downloadCSV = (headers, rows, filename) => {
-  const BOM = '﻿'; // UTF-8 BOM — ทำให้ Excel แสดงภาษาไทยถูกต้อง
-  const csv = BOM + [headers, ...rows].map(r => r.map(esc).join(',')).join('\r\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement('a');
-  a.href = url; a.download = filename + '.csv'; a.click();
-  URL.revokeObjectURL(url);
-};
-
-// Export หลาย sheet → หลายไฟล์ CSV (zip ไม่ใช้ library จึง export แยกทีละไฟล์)
-const exportXLSX = (sheets, filenameBase) => {
-  if (sheets.length === 1) {
-    downloadCSV(sheets[0].headers, sheets[0].rows, filenameBase + '_' + sheets[0].name);
-    return;
-  }
-  // Export ทีละ sheet
-  sheets.forEach(({ name, headers, rows }) => {
-    downloadCSV(headers, rows, filenameBase + '_' + name);
+// ─── Export: ไฟล์ Excel (.xlsx) จริง ไฟล์เดียวหลายชีต (utils/excelExport.js) ─
+const exportXLSX = (sheets, filenameBase) =>
+  downloadExcel(filenameBase, sheets).catch((e) => {
+    console.error('Excel export failed:', e);
+    window.alert('สร้างไฟล์ Excel ไม่สำเร็จ — ลองกดใหม่อีกครั้ง');
   });
+
+// วันที่ตามเวลาไทย (YYYY-MM-DD) — ใช้เป็นคอลัมน์ของตารางเมนูรายวัน
+const dayKey = (ts) => {
+  try {
+    const d = new Date(ts);
+    if (isNaN(d)) return '';
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
+  } catch { return ''; }
+};
+const dayLabel = (k) => { const [y, m, d] = String(k).split('-'); return y ? `${d}/${m}` : k; };
+const daysBetween = (f, t) => {
+  const out = [];
+  const a = new Date(`${f}T00:00:00Z`); const b = new Date(`${t}T00:00:00Z`);
+  if (isNaN(a) || isNaN(b) || b < a) return out;
+  for (let d = a; d <= b && out.length < 400; d = new Date(d.getTime() + 86400000)) out.push(d.toISOString().slice(0, 10));
+  return out;
 };
 
 // ─── Styles ─────────────────────────────────────────────────
@@ -103,7 +99,7 @@ const branchOf = (u) => String(u?.branch || u?.id || u?.username || '').trim();
 const rowBranch = (r) => String(r.BranchId || (r.RecordedBy === 'Self-Order' ? '' : r.RecordedBy) || '').trim();
 const sameBranch = (r, b) => rowBranch(r).toLowerCase() === String(b || '').trim().toLowerCase();
 
-export default function Reports({ allMenu = [], isAdmin = false, branch = '', users = [], userName = '' }) {
+export default function Reports({ allMenu = [], categories = [], isAdmin = false, branch = '', users = [], userName = '' }) {
   const [tab,     setTab]     = useState('daily');
   const [from,    setFrom]    = useState(TODAY);
   const [to,      setTo]      = useState(TODAY);
@@ -305,6 +301,16 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
     ordersGroupedByNum[r.OrderNumber].push(r);
   });
 
+  // ยอดของแต่ละเมนูแยกรายวัน { ชื่อเมนู: { YYYY-MM-DD: { qty, revenue } } } — ใช้ในชีต "เมนูรายวัน"
+  const menuDays = {};
+  const addDay = (name, ts, qty, revenue) => {
+    const k = dayKey(ts);
+    if (!k) return;
+    const m = (menuDays[name] = menuDays[name] || {});
+    const d = (m[k] = m[k] || { qty: 0, revenue: 0 });
+    d.qty += qty; d.revenue += revenue;
+  };
+
   Object.values(ordersGroupedByNum).forEach(orderRows => {
     let lastMainItemQty = 1;
     orderRows.forEach(r => {
@@ -334,6 +340,7 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
         if (!menuMap[name]) menuMap[name] = { name: name, qty: 0, revenue: 0 };
         menuMap[name].qty += qty;
         menuMap[name].revenue += Number(r.Price) || 0;
+        addDay(name, r.Timestamp, qty, Number(r.Price) || 0);
       } else {
         // Option/Popup sub-item
         const optionsText = String(r.ItemDetail).replace(/^↳/, '').trim();
@@ -356,28 +363,91 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
           
           if (!menuMap[name]) menuMap[name] = { name: name, qty: 0, revenue: 0 };
           menuMap[name].qty += totalSubQty;
+          addDay(name, r.Timestamp, totalSubQty, 0);
         });
       }
     });
   });
 
-  const menuRows = Object.values(menuMap).sort((a, b) => b.qty - a.qty);
+  // หมวดของเมนู (จับคู่ด้วยชื่อเมนู) — เมนูที่ลบไปแล้ว/ชื่อไม่ตรง = "ไม่ระบุหมวด"
+  const catName = {};
+  (categories || []).forEach(c => { if (c && c.slug) catName[c.slug] = c.name || c.slug; });
+  const menuCat = {};
+  (allMenu || []).forEach(m => { if (m && m.name && !menuCat[m.name]) menuCat[m.name] = catName[m.category] || m.category || ''; });
+  const categoryOf = (name) => menuCat[name] || 'ไม่ระบุหมวด';
+
+  const menuRows = Object.values(menuMap).map(r => ({ ...r, category: categoryOf(r.name) })).sort((a, b) => b.qty - a.qty);
   const totalMenuRevenue = menuRows.reduce((sum, r) => sum + (r.revenue || 0), 0);
   const menuAdjustment = totalSales - totalMenuRevenue;
+  const totalMenuQty = menuRows.reduce((sum, r) => sum + (r.qty || 0), 0);
+  const shareOf = (rev) => (totalMenuRevenue > 0 ? (Number(rev) || 0) / totalMenuRevenue : 0);
+
+  // ── ชีตแยกเมนูสำหรับ Excel ──
+  const branchText = branchFilter ? `สาขา ${branchFilter}` : 'ทุกสาขา';
+  const rangeText = from === to ? `วันที่ ${from}` : `วันที่ ${from} ถึง ${to}`;
+  const menuSheets = () => {
+    const sub = `${rangeText} · ${branchText} · ยอดเมนูก่อนหักส่วนลด (ส่วนต่างอยู่ท้ายชีตแรก)`;
+    // 1) สรุปยอดขายตามเมนู
+    const summary = menuRows.map((r, i) => [i + 1, r.name, r.category, r.qty, r.revenue, r.qty > 0 && r.revenue > 0 ? r.revenue / r.qty : '', shareOf(r.revenue)]);
+    const sumTotals = [];
+    summary.push(['', 'รวมทุกเมนู', '', totalMenuQty, totalMenuRevenue, '', totalMenuRevenue > 0 ? 1 : 0]); sumTotals.push(summary.length - 1);
+    if (menuAdjustment !== 0) { summary.push(['', 'ส่วนต่าง (ส่วนลด / ภาษี / Service Charge)', '', '', menuAdjustment, '', '']); }
+    summary.push(['', 'รวมยอดขายสุทธิ (Grand Total)', '', '', totalSales, '', '']); sumTotals.push(summary.length - 1);
+
+    // 2) แยกตามหมวด (หัวหมวด + เมนูในหมวด + รวมหมวด)
+    const byCat = {};
+    menuRows.forEach(r => { (byCat[r.category] = byCat[r.category] || []).push(r); });
+    const catRows = []; const catGroups = []; const catTotals = [];
+    Object.entries(byCat)
+      .sort((a, b) => b[1].reduce((s, r) => s + r.revenue, 0) - a[1].reduce((s, r) => s + r.revenue, 0))
+      .forEach(([cat, list]) => {
+        catRows.push([cat, '', '', '', '']); catGroups.push(catRows.length - 1);
+        list.forEach(r => catRows.push(['', r.name, r.qty, r.revenue, shareOf(r.revenue)]));
+        const q = list.reduce((s, r) => s + r.qty, 0); const v = list.reduce((s, r) => s + r.revenue, 0);
+        catRows.push(['', `รวม ${cat}`, q, v, shareOf(v)]); catTotals.push(catRows.length - 1);
+      });
+    catRows.push(['รวมทุกหมวด', '', totalMenuQty, totalMenuRevenue, totalMenuRevenue > 0 ? 1 : 0]); catTotals.push(catRows.length - 1);
+
+    // 3–4) เมนู × วัน (จำนวน / ยอดเงิน) — ช่วงยาวเกิน 62 วันแสดงเฉพาะวันที่มียอด
+    const sold = new Set(Object.values(menuDays).flatMap(m => Object.keys(m)));
+    const allDays = daysBetween(from, to);
+    const days = allDays.length && allDays.length <= 62 ? allDays : [...sold].sort();
+    const matrix = (field) => {
+      const rows = menuRows.map(r => {
+        const m = menuDays[r.name] || {};
+        const cells = days.map(d => (m[d] ? m[d][field] : 0) || '');
+        return [r.name, r.category, ...cells, r[field === 'qty' ? 'qty' : 'revenue']];
+      });
+      const colTotals = days.map(d => menuRows.reduce((s, r) => s + (((menuDays[r.name] || {})[d] || {})[field] || 0), 0));
+      rows.push(['รวมทั้งวัน', '', ...colTotals, field === 'qty' ? totalMenuQty : totalMenuRevenue]);
+      return rows;
+    };
+    const dayHeaders = days.map(dayLabel);
+    const qtyRows = matrix('qty');
+    const revRows = matrix('revenue');
+    const dayCols = days.map((_, i) => i + 2);
+    return [
+      { name: 'ยอดขายตามเมนู', title: 'ยอดขายตามเมนู', subtitle: sub,
+        headers: ['อันดับ', 'ชื่อเมนู', 'หมวด', 'จำนวน', 'ยอดขาย (บาท)', 'ราคาเฉลี่ย/ชิ้น', '% ของยอดเมนู'],
+        rows: summary, money: [4, 5], percent: [6], totalRows: sumTotals },
+      { name: 'เมนูแยกหมวด', title: 'ยอดขายเมนูแยกตามหมวด', subtitle: `${rangeText} · ${branchText}`,
+        headers: ['หมวด', 'ชื่อเมนู', 'จำนวน', 'ยอดขาย (บาท)', '% ของยอดเมนู'],
+        rows: catRows, money: [3], percent: [4], groupRows: catGroups, totalRows: catTotals },
+      { name: 'เมนูรายวัน (จำนวน)', title: 'จำนวนที่ขายของแต่ละเมนู แยกรายวัน', subtitle: `${rangeText} · ${branchText}`,
+        headers: ['ชื่อเมนู', 'หมวด', ...dayHeaders, 'รวม'], rows: qtyRows, money: [],
+        widths: [28, 14, ...days.map(() => 7), 9], totalRows: [qtyRows.length - 1] },
+      { name: 'เมนูรายวัน (บาท)', title: 'ยอดขาย (บาท) ของแต่ละเมนู แยกรายวัน', subtitle: `${rangeText} · ${branchText}`,
+        headers: ['ชื่อเมนู', 'หมวด', ...dayHeaders, 'รวม'], rows: revRows, money: [...dayCols, days.length + 2],
+        widths: [28, 14, ...days.map(() => 11), 13], totalRows: [revRows.length - 1] },
+    ];
+  };
 
   // ─── Export handlers ─────────────────────────────────────
   const exportIncome = () => {
     const rows = incomeRows.map(r => [r.day, r.total, r.cash, r.transfer, r.card, r.other, r.count]);
     exportXLSX([{ name: 'รายรับ-รายจ่าย', headers: ['วันที่','รายรับรวม','เงินสด','โอน/QR','บัตร','อื่นๆ','จำนวนบิล'], rows }], `รายรับ-รายจ่าย_${from}_${to}`);
   };
-  const exportMenu = () => {
-    const rows = menuRows.map((r, i) => [i + 1, r.name, r.qty, r.revenue]);
-    if (menuAdjustment !== 0) {
-      rows.push(['—', 'ส่วนต่าง (ส่วนลด / ภาษี / Service Charge)', '—', menuAdjustment]);
-    }
-    rows.push(['—', 'รวมยอดขายสุทธิ (Grand Total)', '—', totalSales]);
-    exportXLSX([{ name: 'ยอดขายตามเมนู', headers: ['อันดับ','ชื่อเมนู','จำนวน (ครั้ง)','รายได้รวม (บาท)'], rows }], `ยอดขายตามเมนู_${from}_${to}`);
-  };
+  const exportMenu = () => exportXLSX(menuSheets(), `ยอดขายตามเมนู_${from}_${to}`);
   const exportHistory = () => {
     const rows = completedOrders.map(o => {
       const inv = invoiceByOrder[o.orderNumber];
@@ -385,9 +455,10 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
     });
     exportXLSX([{ name: 'รายงานยอดขาย', headers: ['วันเวลา','เลขบิล','โต๊ะ','ยอดรวม','ชำระด้วย','พนักงาน','ใบกำกับภาษี'], rows }], `รายงานยอดขาย_${from}_${to}`);
   };
+  const round2v = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const exportVat = () => {
-    const rows = vatRows.map((r, i) => [i + 1, dayStr(r.timestamp), r.abbNo, r.invoiceNo, r.buyerName, r.buyerTaxId, r.buyerBranch, r.vatable.toFixed(2), r.vat.toFixed(2), r.total.toFixed(2)]);
-    rows.push(['', '', '', '', 'รวม', '', '', vatTotals.vatable.toFixed(2), vatTotals.vat.toFixed(2), vatTotals.total.toFixed(2)]);
+    const rows = vatRows.map((r, i) => [i + 1, dayStr(r.timestamp), r.abbNo, r.invoiceNo, r.buyerName, r.buyerTaxId, r.buyerBranch, round2v(r.vatable), round2v(r.vat), round2v(r.total)]);
+    rows.push(['', '', '', '', 'รวม', '', '', round2v(vatTotals.vatable), round2v(vatTotals.vat), round2v(vatTotals.total)]);
     exportXLSX([{ name: 'รายงานภาษีขาย', headers: ['ลำดับ','วันที่','เลขที่ใบกำกับภาษีอย่างย่อ','เลขที่ใบกำกับภาษีเต็มรูป','ชื่อผู้ซื้อ','เลขผู้เสียภาษีผู้ซื้อ','สถานประกอบการ','มูลค่าสินค้า/บริการ','จำนวนเงินภาษี','รวม'], rows }], `รายงานภาษีขาย_${from}_${to}`);
   };
   const exportDetail = () => {
@@ -407,17 +478,32 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
   };
 
   const exportAll = () => {
+    const avg = completedOrders.length ? salesTotal / completedOrders.length : 0;
+    const top = menuRows.slice(0, 5);
     exportXLSX([
-      { name: 'รายรับ-รายจ่าย',  headers: ['วันที่','รายรับรวม','เงินสด','โอน/QR','บัตร','อื่นๆ','จำนวนบิล'],            rows: incomeRows.map(r => [r.day, r.total, r.cash, r.transfer, r.card, r.other, r.count]) },
-      { name: 'ยอดขายตามเมนู',    headers: ['อันดับ','ชื่อเมนู','จำนวน (ครั้ง)','รายได้รวม (บาท)'],                        rows: [
-        ...menuRows.map((r, i) => [i + 1, r.name, r.qty, r.revenue]),
-        ...(menuAdjustment !== 0 ? [['—', 'ส่วนต่าง (ส่วนลด / ภาษี / Service Charge)', '—', menuAdjustment]] : []),
-        ['—', 'รวมยอดขายสุทธิ (Grand Total)', '—', totalSales]
-      ] },
-      { name: 'ประวัติการขาย',     headers: ['วันเวลา','เลขบิล','โต๊ะ','ยอดรวม','ชำระด้วย','พนักงาน'],                      rows: completedOrders.map(o => [fmtD(o.timestamp), o.orderNumber, o.customerName, o.total, o.paymentMethod, o.staff]) },
-      { name: 'ประวัติยกเลิก',     headers: ['วันเวลา','เลขบิล','โต๊ะ','ยอดรวม','พนักงาน'],                                 rows: cancelledOrders.map(o => [fmtD(o.Timestamp), o.OrderNumber, o.CustomerName, o.TotalAmount, o.RecordedBy || '—']) },
-      { name: 'รายงานปิดกะ',       headers: ['รหัสกะ','สถานะ','เวลาเปิด','พนักงานเปิด','เวลาปิด','พนักงานปิด','เงินเปิดกะ','เงินปิดกะ','ยอดขายรวม','เงินสด','โอน/QR','บัตร','จำนวนบิล','ส่วนต่างเงินสด','หมายเหตุ'],
-        rows: filteredShifts.map(s => { const d = s.status==='closed'?(Number(s.closeCash)||0)-(Number(s.openCash)||0)-(Number(s.totalCash)||0):''; return [s.id, s.status==='open'?'เปิดอยู่':'ปิดแล้ว', fmtD(s.openTime), s.openStaff, fmtD(s.closeTime), s.closeStaff, s.openCash, s.closeCash, s.totalSales, s.totalCash, s.totalTransfer, s.totalCard, s.totalOrders, d, s.note||'']; }) },
+      { name: 'สรุป', title: 'สรุปยอดขาย', subtitle: `${rangeText} · ${branchText} · ออกรายงาน ${fmtD(new Date().toISOString())}`,
+        headers: ['หัวข้อ', 'ค่า'], money: [], widths: [34, 20],
+        rows: [
+          ['ยอดขายสุทธิ (บาท)', totalSales], ['จำนวนบิล', completedOrders.length], ['เฉลี่ยต่อบิล (บาท)', Math.round(avg * 100) / 100],
+          ['เงินสด (บาท)', totalCash], ['โอน / QR (บาท)', totalXfer], ['บัตร (บาท)', totalCard], ['อื่น ๆ (บาท)', Math.max(0, totalSales - totalCash - totalXfer - totalCard)],
+          ['จำนวนเมนูที่ขายได้ (ชิ้น)', totalMenuQty], ['บิลที่ยกเลิก', cancelledOrders.length],
+          ['', ''], ['เมนูขายดี 5 อันดับ', ''],
+          ...top.map((r, i) => [`${i + 1}. ${r.name}`, `${fmt(r.qty)} ชิ้น · ฿${fmt(r.revenue)}`])
+        ],
+        groupRows: [10] },
+      ...menuSheets(),
+      { name: 'รายรับรายวัน', title: 'รายรับรายวัน', subtitle: `${rangeText} · ${branchText}`,
+        headers: ['วันที่', 'รายรับรวม', 'เงินสด', 'โอน/QR', 'บัตร', 'อื่นๆ', 'จำนวนบิล'], money: [1, 2, 3, 4, 5],
+        rows: [...incomeRows.map(r => [r.day, r.total, r.cash, r.transfer, r.card, r.other, r.count]), ['รวม', totalSales, totalCash, totalXfer, totalCard, incomeRows.reduce((s, r) => s + r.other, 0), totalBills]],
+        totalRows: [incomeRows.length] },
+      { name: 'รายการบิล', headers: ['วันเวลา', 'เลขบิล', 'โต๊ะ', 'ยอดรวม', 'ชำระด้วย', 'พนักงาน', 'ใบกำกับภาษี'], money: [3],
+        rows: completedOrders.map(o => { const inv = invoiceByOrder[o.orderNumber]; return [fmtD(o.timestamp), o.orderNumber, o.customerName, o.total, o.paymentMethod, o.staff, inv && !inv.cancelled ? inv.invoiceNo : '']; }) },
+      { name: 'รายละเอียดการขาย', headers: ['วันเวลา', 'เลขบิล', 'โต๊ะ', 'รายการ', 'หมวด', 'ตัวเลือก', 'ประเภท', 'จำนวน', 'ยอดเงิน', 'ชำระด้วย'], money: [8],
+        rows: detailRows.map(d => [fmtD(d.timestamp), d.orderNumber, d.customerName, d.name, categoryOf(parseItemQty(d.name).name), d.options.join(', '), d.dining, d.qty, d.amount, d.paymentMethod]) },
+      { name: 'ประวัติยกเลิก', headers: ['วันเวลา', 'เลขบิล', 'โต๊ะ', 'ยอดรวม', 'พนักงาน'], money: [3],
+        rows: cancelledOrders.map(o => [fmtD(o.Timestamp), o.OrderNumber, o.CustomerName, Number(o.TotalAmount) || 0, o.RecordedBy || '—']) },
+      { name: 'รายงานปิดกะ', headers: ['รหัสกะ','สถานะ','เวลาเปิด','พนักงานเปิด','เวลาปิด','พนักงานปิด','เงินเปิดกะ','เงินปิดกะ','ยอดขายรวม','เงินสด','โอน/QR','บัตร','จำนวนบิล','ส่วนต่างเงินสด','หมายเหตุ'], money: [6, 7, 8, 9, 10, 11, 13],
+        rows: filteredShifts.map(s => { const d = s.status==='closed'?(Number(s.closeCash)||0)-(Number(s.openCash)||0)-(Number(s.totalCash)||0):''; return [s.id, s.status==='open'?'เปิดอยู่':'ปิดแล้ว', fmtD(s.openTime), s.openStaff, fmtD(s.closeTime), s.closeStaff, Number(s.openCash)||0, Number(s.closeCash)||0, Number(s.totalSales)||0, Number(s.totalCash)||0, Number(s.totalTransfer)||0, Number(s.totalCard)||0, Number(s.totalOrders)||0, d, s.note||'']; }) },
     ], `รายงานทั้งหมด_${from}_${to}`);
   };
 
@@ -486,7 +572,7 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
         </div>
         {data && (
           <button onClick={exportAll} style={{ background: 'rgba(34,197,94,0.15)', border: '1px solid rgba(34,197,94,0.35)', borderRadius: 10, color: '#22c55e', cursor: 'pointer', padding: '0.6rem 1.1rem', fontWeight: 700, fontSize: '0.875rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <Download size={16} /> Export ทั้งหมด (.csv)
+            <Download size={16} /> Export Excel ทั้งหมด (.xlsx)
           </button>
         )}
       </div>
@@ -547,7 +633,7 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
           {/* Export button per tab */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.75rem' }}>
             <button onClick={TAB_EXPORT[tab]} style={{ background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.25)', borderRadius: 8, color: '#22c55e', cursor: 'pointer', padding: '0.4rem 0.9rem', fontWeight: 600, fontSize: '0.8rem', fontFamily: 'inherit', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Download size={14} /> Export แท็บนี้ (.csv)
+              <Download size={14} /> {tab === 'menu' ? 'Export Excel แยกเมนู (.xlsx)' : 'Export แท็บนี้ (.xlsx)'}
             </button>
           </div>
 
@@ -641,34 +727,45 @@ export default function Reports({ allMenu = [], isAdmin = false, branch = '', us
 
           {/* ── Tab: ยอดขายตามเมนู ── */}
           {tab === 'menu' && (
-            <TableWrap empty={menuRows.length === 0} headers={['อันดับ','ชื่อเมนู','จำนวน (ครั้ง)','รายได้รวม']}>
+            <>
+            <div style={{ ...card, marginBottom: '0.75rem', fontSize: '0.83rem', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+              📊 <b style={{ color: 'var(--text-main)' }}>Export Excel แยกเมนู</b> ได้ไฟล์เดียว 4 ชีต: ยอดขายตามเมนู · เมนูแยกหมวด · เมนูรายวัน (จำนวน) · เมนูรายวัน (บาท)
+            </div>
+            <TableWrap empty={menuRows.length === 0} headers={['อันดับ','ชื่อเมนู','หมวด','จำนวน (ครั้ง)','รายได้รวม','% ของยอดเมนู']}>
               {menuRows.map((r, i) => (
                 <tr key={i}>
                   <Td center color={i < 3 ? 'var(--accent-hover)' : undefined} bold={i < 3}>
                     {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : i + 1}
                   </Td>
                   <Td bold>{r.name}</Td>
+                  <Td muted>{r.category}</Td>
                   <Td center>{r.qty}</Td>
                   <Td bold color="var(--text-main)">฿{fmt(r.revenue)}</Td>
+                  <Td muted>{r.revenue > 0 ? `${(shareOf(r.revenue) * 100).toFixed(1)}%` : '—'}</Td>
                 </tr>
               ))}
               {menuAdjustment !== 0 && (
                 <tr style={{ background: 'rgba(0,0,0,0.02)' }}>
                   <Td center muted>—</Td>
                   <Td muted><em>ส่วนต่าง (ส่วนลด / ภาษี / Service Charge)</em></Td>
+                  <Td muted>—</Td>
                   <Td center muted>—</Td>
                   <Td bold color={menuAdjustment > 0 ? '#22c55e' : '#dc2626'}>
                     {menuAdjustment > 0 ? '+' : ''}฿{fmt(menuAdjustment)}
                   </Td>
+                  <Td muted>—</Td>
                 </tr>
               )}
               <tr style={{ background: 'rgba(200,16,46,0.12)', fontWeight: 'bold' }}>
                 <Td center>—</Td>
                 <Td color="var(--text-main)">รวมยอดขายสุทธิ (Grand Total)</Td>
-                <Td center>—</Td>
+                <Td>—</Td>
+                <Td center>{fmt(totalMenuQty)}</Td>
                 <Td color="var(--text-main)">฿{fmt(totalSales)}</Td>
+                <Td>—</Td>
               </tr>
             </TableWrap>
+            </>
           )}
 
           {/* ── Tab: รายงานยอดขาย (รายการบิล + ใบกำกับภาษี) ── */}
