@@ -343,6 +343,13 @@ const shrinkSlip = (file) => new Promise((resolve, reject) => {
 // เลขบิลแบบสั้นสำหรับเรียกรับ: UHC-261206-#052 → #052
 const shortBillNo = (no) => { const m = /-(#\d+)$/.exec(String(no || '')); return m ? m[1] : String(no || ''); };
 
+// ตัดราคาพนักงาน / ราคาเฉพาะคนในร้าน (sound, เจ้าของ) ออก — ลูกค้าไม่เห็นเป็นตัวเลือกราคา
+const stripHiddenPrices = (menu) => menu.map(food => (
+  Array.isArray(food.prices) && food.prices.some(p => p && isCustomerHiddenPriceName(p.name))
+    ? { ...food, prices: food.prices.filter(p => !(p && isCustomerHiddenPriceName(p.name))) }
+    : food
+));
+
 const CustomerKiosk = ({ liveMenu: menuIn = [], categories = [], settings = {}, onTableOrder, onRequestPayment, onCancelPayment, onCheckPayment, onVerifySlip, lang: initialLang = 'th', tables = [], tablesLayout = null, branchId = '', shopName = '', kioskClosed = null }) => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -364,12 +371,7 @@ const CustomerKiosk = ({ liveMenu: menuIn = [], categories = [], settings = {}, 
   const kioskZone = takeawayMode ? null : zoneForTable(tablesLayout || tables, tableNo);
   const kioskZoneKey = kioskZone ? `${kioskZone.adjustType}:${kioskZone.adjustValue}` : '';
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  // ตัดราคาพนักงาน / ราคาเฉพาะคนในร้าน (sound, เจ้าของ) ออก — ลูกค้าไม่เห็นเป็นตัวเลือกราคา
-  const rawMenu = useMemo(() => adjustMenu(menuIn, kioskZone).map(food => (
-    Array.isArray(food.prices) && food.prices.some(p => p && isCustomerHiddenPriceName(p.name))
-      ? { ...food, prices: food.prices.filter(p => !(p && isCustomerHiddenPriceName(p.name))) }
-      : food
-  )), [menuIn, kioskZoneKey]);
+  const rawMenu = useMemo(() => stripHiddenPrices(adjustMenu(menuIn, kioskZone)), [menuIn, kioskZoneKey]);
   // ร้านปิดรับออเดอร์ QR นี้อยู่ไหม (มากับ getStatic ทุก 1 นาที · เซิร์ฟเวอร์ปฏิเสธตอนเริ่มจ่ายด้วย)
   const [serverClosed, setServerClosed] = useState(false);
   const qrClosedHere = serverClosed || !!(kioskClosed && (takeawayMode
