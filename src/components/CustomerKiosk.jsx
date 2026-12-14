@@ -10,7 +10,7 @@ import { menuImageCandidates } from '../utils/menuImage';
 import { categoryVisibleFor, menuVisibleFor } from '../utils/categoryVisibility';
 import { isTimedMenu } from '../utils/timePricing';
 import { resolveNoteConfig, getPriceOptions, bundledWithPopups } from '../utils/popupConfig';
-import { priceForSaleType } from '../utils/salePricing';
+import { priceForSaleType, TAKEHOME_ALIASES, normName } from '../utils/salePricing';
 import { zoneForTable, adjustMenu } from '../utils/tableZones';
 import { crmEnabled, lookupMember, crmCall, newCouponRef } from '../utils/crm';
 import KioskBanner from './KioskBanner';
@@ -499,20 +499,17 @@ const CustomerKiosk = ({ liveMenu: menuIn = [], categories = [], settings = {}, 
     if (!tableParam) setTableNo(type === 'takeaway' ? takeawayTable : DINE_IN_LABEL);
   };
 
-  // เมนูพร้อมราคาตามที่เลือก: ห่อกลับบ้าน = ราคา Takehome
-  // เมนูที่ไม่ได้ตั้งราคา Takehome → ไม่แสดงในรายการตอนห่อกลับบ้าน (noTakehomePrice)
-  //   แต่ยังอยู่ในชุดนี้ด้วยราคาปกติ ให้ป๊อปอัพ/ของแถมที่อ้างถึงยังหาเจอ
-  // เมนูที่มีแต่ราคาช่องทางอื่น (เช่นเฉพาะ Delivery) ไม่แสดง เหมือนหน้าขาย
+  // เมนูพร้อมราคาตามที่เลือก: ห่อกลับบ้าน = ราคา Takehome ถ้าเมนูตั้งไว้ · ไม่ได้ตั้ง = ราคาปกติ (ตรงกับ API kioskPricing)
+  // เมนูที่มีแต่ราคาช่องทางอื่น (เช่นเฉพาะ Delivery / ราคาพนักงาน) ไม่แสดง เหมือนหน้าขาย
   const liveMenu = useMemo(() => {
     if (!orderType) return rawMenu;
     const out = [];
     rawMenu.forEach(food => {
       const opts = getPriceOptions(food);
-      const takehome = orderType === 'takeaway' ? priceForSaleType(opts, 'Takehome') : null;
+      const takehome = orderType === 'takeaway' ? opts.find(o => TAKEHOME_ALIASES.includes(normName(o.name))) : null;
       const chosen = takehome || priceForSaleType(opts, '');
       if (!chosen) return;
-      out.push({ ...food, price: Number(chosen.price) || 0, ...(takehome ? { priceName: takehome.name } : {}),
-        ...(orderType === 'takeaway' && !takehome ? { noTakehomePrice: true } : {}) });
+      out.push({ ...food, price: Number(chosen.price) || 0, ...(takehome ? { priceName: takehome.name } : {}) });
     });
     return out;
   }, [rawMenu, orderType]);
@@ -2880,7 +2877,7 @@ const CustomerKiosk = ({ liveMenu: menuIn = [], categories = [], settings = {}, 
                 </span>
               ) : <button onClick={changeOrderType} title={th ? 'เปลี่ยนทานที่ร้าน/ห่อกลับบ้าน' : 'Change'}
                 style={{ background: '#f1f1f1', border: '1px solid #d0d0d0', borderRadius: '20px', padding: '0.35rem 0.55rem', color: '#141414', fontWeight: '700', fontSize: 'clamp(0.66rem, 2.8vw, 0.76rem)', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0, fontFamily: 'inherit' }}>
-                {orderType === 'takeaway' ? (th ? 'ราคา Takehome' : 'Takehome') : (th ? 'ราคาปกติ' : 'Regular')} ⇄
+                {orderType === 'takeaway' ? (th ? 'ห่อกลับบ้าน' : 'Takeaway') : (th ? 'ทานที่ร้าน' : 'Dine-in')} ⇄
               </button>}
             </div>
             <button
