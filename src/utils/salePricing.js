@@ -65,7 +65,14 @@ export const DELI_ALIASES = ['deli', 'delivery', 'เดลิเวอรี่
 // ราคาพนักงาน — ลูกค้าไม่เห็น (ไม่ขึ้นเป็นตัวเลือกราคา/ขนาด) ใช้เฉพาะโต๊ะโซนราคาพนักงาน
 export const STAFF_ALIASES = ['staff', 'พนักงาน', 'ราคาพนักงาน'];
 
+// ราคาเฉพาะคนในร้าน (เช่น sound / เจ้าของ) — พนักงานเลือกได้ที่หน้าขาย แต่ลูกค้าสแกน QR ไม่เห็นและส่งราคานี้มาไม่ได้
+// ตรงกับ supabase/functions/pos/_lib/kioskPricing.js (HIDDEN)
+export const INTERNAL_PRICE_ALIASES = ['sound', 'เจ้าของ', 'owner'];
+
 export const normName = (v) => String(v || '').trim().toLowerCase();
+// ชื่อราคาที่ต้องซ่อนจากหน้าลูกค้า = ราคาพนักงาน + ราคาเฉพาะคนในร้าน
+export const isCustomerHiddenPriceName = (name) =>
+  STAFF_ALIASES.includes(normName(name)) || INTERNAL_PRICE_ALIASES.includes(normName(name));
 export const isChannelPriceName = (name) =>
   TAKEHOME_ALIASES.includes(normName(name)) || DELI_ALIASES.includes(normName(name)) || STAFF_ALIASES.includes(normName(name));
 
