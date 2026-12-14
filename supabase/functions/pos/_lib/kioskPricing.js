@@ -34,13 +34,15 @@ const TAKEHOME = ['takehome', 'take home', 'takeaway', 'ห่อกลับบ
 const DELI = ['deli', 'delivery', 'เดลิเวอรี่', 'lineman', 'grab', 'shopee'];
 // ราคาพนักงาน — ใช้ได้เฉพาะหน้าขายของพนักงาน ลูกค้าสแกน QR ส่งราคานี้มาไม่ได้
 const STAFF = ['staff', 'พนักงาน', 'ราคาพนักงาน'];
+// ราคาเฉพาะคนในร้าน (sound / เจ้าของ) — ตรงกับ INTERNAL_PRICE_ALIASES ใน src/utils/salePricing.js
+const HIDDEN = [...STAFF, 'sound', 'เจ้าของ', 'owner'];
 const norm = (v) => String(v || '').trim().toLowerCase();
 
 const priceList = (food) => {
   const list = [];
   if (Array.isArray(food.prices)) {
     for (const p of food.prices) {
-      if (p && p.price !== '' && p.price !== null && p.price !== undefined && Number.isFinite(Number(p.price)) && !STAFF.includes(norm(p.name))) list.push({ name: p.name || '', price: round2(p.price) });
+      if (p && p.price !== '' && p.price !== null && p.price !== undefined && Number.isFinite(Number(p.price)) && !HIDDEN.includes(norm(p.name))) list.push({ name: p.name || '', price: round2(p.price) });
     }
   }
   return list.length ? list : [{ name: '', price: round2(food.price) }];

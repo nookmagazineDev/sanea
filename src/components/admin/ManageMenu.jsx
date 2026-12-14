@@ -885,7 +885,7 @@ const ManageMenu = ({ branchId = '', branches = [], userName = '' }) => {
                   {lang === 'th' ? 'ถ้ามีมากกว่า 1 ราคา ลูกค้าจะเลือกประเภทราคาตอนสั่ง (เช่น เล็ก/ใหญ่, ปกติ/พิเศษ)' : 'If more than one, customers choose the price type when ordering.'}
                   <br />
                   {lang === 'th'
-                    ? '🧑‍🍳 "พนักงาน" = ราคาพนักงาน ใช้เมื่อเปิดบิลที่โต๊ะโซนราคาพนักงาน · ลูกค้าไม่เห็นราคานี้ · ไม่ได้ตั้ง = ใช้ราคาปกติ'
+                    ? '🧑‍🍳 "พนักงาน" = ราคาพนักงาน ใช้เมื่อเปิดบิลที่โต๊ะโซนราคาพนักงาน · ลูกค้าไม่เห็นราคานี้ · ไม่ได้ตั้ง = ใช้ราคาปกติ · ราคาชื่อ "sound" / "เจ้าของ" ก็ซ่อนจากลูกค้าเช่นกัน (พนักงานเลือกได้ที่หน้าขาย)'
                     : '🧑‍🍳 "พนักงาน" = staff price, used on tables in a staff-price zone · hidden from customers · empty = normal price'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
