@@ -44,6 +44,6 @@
   <!-- Price Tag -->
   <g transform="translate(200, 250)" filter="url(#shadow)">
     <rect x="-60" y="-16" width="120" height="32" rx="16" fill="#ffffff" />
-    <text x="0" y="6" font-family="'Outfit', 'Inter', 'Kanit', sans-serif" font-size="15" font-weight="800" fill="#d35400">฿479</text>
+    <text x="0" y="6" font-family="'Outfit', 'Inter', 'Kanit', sans-serif" font-size="15" font-weight="800" fill="#d35400">฿499</text>
   </g>
 </svg>
