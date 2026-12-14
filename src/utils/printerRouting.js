@@ -188,10 +188,10 @@ export const containerMenuIds = (allMenu = [], isDedicated = () => false) => {
   return ids;
 };
 
-// ชื่อราคาตามช่องทางขาย (ปกติ / Takehome / Deli / Grab …) ที่ติดมากับรายการ — ครัวไม่ต้องใช้ (หัวใบบอกประเภทอยู่แล้ว)
+// ชื่อราคาตามช่องทางขาย (ปกติ / Takehome / Deli / Grab / พนักงาน …) ที่ติดมากับรายการ — ครัวไม่ต้องใช้ (หัวใบบอกประเภทอยู่แล้ว)
 // ตัดออกจากใบครัว/บาร์ ไม่งั้นชุดเสริมดูเหมือนยังมีตัวเลือกเหลือ แล้วพิมพ์ "1x SET … › ปกติ" ออกมาเปล่า ๆ
 const CHANNEL_PRICE_NAMES = new Set(['ปกติ', 'ราคาปกติ', 'takehome', 'take home', 'takeaway', 'ห่อกลับบ้าน', 'กลับบ้าน', 'ห่อกลับ',
-  'deli', 'delivery', 'เดลิเวอรี่', 'lineman', 'grab', 'shopee']);
+  'deli', 'delivery', 'เดลิเวอรี่', 'lineman', 'grab', 'shopee', 'staff', 'พนักงาน', 'ราคาพนักงาน']);
 const isChannelPriceLabel = (raw) => CHANNEL_PRICE_NAMES.has(String(raw ?? '').replace(/^\s*(↳|•)\s*/, '').trim().toLowerCase());
 
 // แบ่งรายการอาหารออกเป็นกลุ่มตามเครื่องพิมพ์ที่ต้องไป

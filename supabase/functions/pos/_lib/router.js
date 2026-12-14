@@ -33,7 +33,7 @@ import { Buffer } from 'node:buffer';
 import { getDrinkDeposits, getDepositSettings, saveDepositSettings, createDrinkDeposit, takeDrinkDeposit, removeDrinkDeposit, reprintDrinkDeposit } from './drinkDeposit.js';
 import { issueTaxInvoice, cancelTaxInvoice, reissueTaxInvoice, listTaxInvoices, listTaxCustomers, saveTaxCustomer, deleteTaxCustomer } from './taxInvoice.js';
 
-export const BUILD = '2026-12-12-sanea-zones';
+export const BUILD = '2026-12-14-sanea-staff-price';
 
 // ตารางคำสั่งเขียน — ชื่อ action ตรงกับของเดิมทุกตัว
 // แก้เมนู/หมวดแล้วส่งเมนูล่าสุดไปให้ระบบสมาชิก

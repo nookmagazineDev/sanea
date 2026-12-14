@@ -9,6 +9,7 @@ import { StockBadge, StockCell, KpiCards, InlineNumber, StockAdjustModal } from 
 import MenuImportModal from './MenuImportModal';
 import TimePricingEditor from './TimePricingEditor';
 import { DEFAULT_TIME_PRICING, normalizeTimePricing, isTimedMenu, startPrice, perBlockLabel } from '../../utils/timePricing';
+import { STAFF_ALIASES } from '../../utils/salePricing';
 
 // ปุ่มเลื่อนลำดับเมนูขึ้น/ลง
 const ARROW_BTN = { padding: '0.15rem 0.4rem', lineHeight: 1, borderRadius: 6, border: '1px solid #e4e4e4', background: '#fff', cursor: 'pointer', fontSize: '0.72rem' };
@@ -184,7 +185,7 @@ const ManageMenu = ({ branchId = '', branches = [], userName = '' }) => {
       branches: [],
       prices: [
         { name: 'ปกติ', price: '' },
-        { name: 'Takehome', price: '' },
+        { name: 'พนักงาน', price: '' },
         { name: 'Deli', price: '' }
       ],
       ...emptyPopupFields()
@@ -458,7 +459,7 @@ const ManageMenu = ({ branchId = '', branches = [], userName = '' }) => {
     const v = value === null ? 0 : value;
     const ps = Array.isArray(item.prices) && item.prices.length > 0
       ? item.prices.map(p => ({ ...p, price: v }))
-      : [{ name: 'ปกติ', price: v }, { name: 'Takehome', price: v }];
+      : [{ name: 'ปกติ', price: v }];
     // เมนูจากชีทที่ยังไม่มีราคา (ปิดขายไว้) → ใส่ราคาแล้วเปิดขายให้เลย
     const reopen = v > 0 && item.isActive === false && priceOf(item) === 0 && !!stockOf(item);
     const next = { ...item, price: v, prices: v > 0 ? ps : [], isActive: reopen ? true : item.isActive, popupConfig: extractPopupConfig(flattenPopupConfig(item)) };
@@ -882,6 +883,10 @@ const ManageMenu = ({ branchId = '', branches = [], userName = '' }) => {
                 <label>{lang === 'th' ? 'ราคา (ตั้งชื่อประเภทได้ สูงสุด 5 ราคา)' : 'Prices (named, up to 5)'}</label>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
                   {lang === 'th' ? 'ถ้ามีมากกว่า 1 ราคา ลูกค้าจะเลือกประเภทราคาตอนสั่ง (เช่น เล็ก/ใหญ่, ปกติ/พิเศษ)' : 'If more than one, customers choose the price type when ordering.'}
+                  <br />
+                  {lang === 'th'
+                    ? '🧑‍🍳 "พนักงาน" = ราคาพนักงาน ใช้เมื่อเปิดบิลที่โต๊ะโซนราคาพนักงาน · ลูกค้าไม่เห็นราคานี้ · ไม่ได้ตั้ง = ใช้ราคาปกติ'
+                    : '🧑‍🍳 "พนักงาน" = staff price, used on tables in a staff-price zone · hidden from customers · empty = normal price'}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                   {(editingItem.prices || []).map((row, idx) => (
@@ -930,13 +935,14 @@ const ManageMenu = ({ branchId = '', branches = [], userName = '' }) => {
                       + 🪑 ปกติ
                     </button>
                   )}
-                  {!(editingItem.prices || []).some(p => p.name === 'Takehome') && (
+                  {!(editingItem.prices || []).some(p => STAFF_ALIASES.includes(String(p.name || '').trim().toLowerCase())) && (
                     <button
                       type="button" className="admin-btn secondary"
-                      onClick={() => setEditingItem(prev => ({ ...prev, prices: [...(prev.prices || []), { name: 'Takehome', price: '' }] }))}
+                      data-testid="add-staff-price"
+                      onClick={() => setEditingItem(prev => ({ ...prev, prices: [...(prev.prices || []), { name: 'พนักงาน', price: '' }] }))}
                       style={{ fontSize: '0.82rem', padding: '0.4rem 0.75rem', background: 'rgba(255,255,255,0.05)' }}
                     >
-                      + 🛍️ Takehome
+                      + 🧑‍🍳 {lang === 'th' ? 'ราคาพนักงาน' : 'Staff price'}
                     </button>
                   )}
                   {!(editingItem.prices || []).some(p => p.name === 'Deli') && (

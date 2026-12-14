@@ -2,11 +2,13 @@
 // ใช้ร่วมกันระหว่างหน้าขายกับหน้าสรุปบิล จะได้ไม่ตีความคนละแบบ
 
 // ค่าที่ส่งออกคือ customerType ซึ่งเป็นตัวกำหนดชุดราคาของทุกเมนู
-// '' = ราคาปกติ, 'Takehome' = ราคาห่อกลับบ้าน, 'Deli' = ราคาเดลิเวอรี่
+// '' = ราคาปกติ, 'Takehome' = ห่อกลับบ้าน (ไม่ได้ตั้งราคา Takehome = ราคาปกติ), 'Deli' = ราคาเดลิเวอรี่
+// 'Staff' = ราคาพนักงาน (ไม่ได้ตั้ง = ราคาปกติ) — ใช้กับโต๊ะในโซนที่ตั้งชุดราคาเป็น "ราคาพนักงาน"
 export const SALE_TYPES = [
   { value: '',         th: '🍽️ ทานที่ร้าน',  en: '🍽️ Dine-in' },
   { value: 'Takehome', th: '🛍️ ห่อกลับบ้าน', en: '🛍️ Takeaway' },
-  { value: 'Deli',     th: '🛵 เดลิเวอรี่',   en: '🛵 Delivery' }
+  { value: 'Deli',     th: '🛵 เดลิเวอรี่',   en: '🛵 Delivery' },
+  { value: 'Staff',    th: '🧑‍🍳 ราคาพนักงาน', en: '🧑‍🍳 Staff price' }
 ];
 
 export const sameTable = (a, b) =>
@@ -38,6 +40,7 @@ export const priceTypeForTable = (name, configuredTables = []) => {
   if (cfg) {
     if (cfg.priceTier === 'takehome') return 'Takehome';
     if (cfg.priceTier === 'deli') return 'Deli';
+    if (cfg.priceTier === 'staff') return 'Staff';
     return '';
   }
   const s = String(name).toLowerCase();
@@ -59,14 +62,17 @@ export const saleTypesForTable = (name, configuredTables = []) => {
 // เมนูที่มีแต่ราคาช่องทางพวกนี้ = ยังไม่ได้ตั้งราคาขายหน้าร้าน
 export const TAKEHOME_ALIASES = ['takehome', 'take home', 'takeaway', 'ห่อกลับบ้าน', 'กลับบ้าน', 'ห่อกลับ'];
 export const DELI_ALIASES = ['deli', 'delivery', 'เดลิเวอรี่', 'lineman', 'grab', 'shopee'];
+// ราคาพนักงาน — ลูกค้าไม่เห็น (ไม่ขึ้นเป็นตัวเลือกราคา/ขนาด) ใช้เฉพาะโต๊ะโซนราคาพนักงาน
+export const STAFF_ALIASES = ['staff', 'พนักงาน', 'ราคาพนักงาน'];
 
 export const normName = (v) => String(v || '').trim().toLowerCase();
 export const isChannelPriceName = (name) =>
-  TAKEHOME_ALIASES.includes(normName(name)) || DELI_ALIASES.includes(normName(name));
+  TAKEHOME_ALIASES.includes(normName(name)) || DELI_ALIASES.includes(normName(name)) || STAFF_ALIASES.includes(normName(name));
 
 // ราคาที่เมนูตั้งไว้สำหรับประเภทการขายที่เลือกอยู่ — ไม่ได้ตั้งไว้คืน null
 // '' (ขายปกติ/ทานที่ร้าน) = ต้องมีราคาที่ไม่ใช่ราคาช่องทางอย่างน้อยหนึ่งอัน
 // เมนูที่ตั้งไว้แต่ราคา Takehome/Deli จึงถือว่ายังขายหน้าร้านไม่ได้
+// ห่อกลับบ้าน / ราคาพนักงาน: ตั้งราคานั้นไว้ใช้ราคานั้น ไม่ได้ตั้ง = ราคาปกติ · เดลิเวอรี่ต้องตั้งราคาเอง
 export const priceForSaleType = (priceOptions = [], saleType = '') => {
   if (!saleType) {
     return priceOptions.find(o => normName(o.name) === 'ปกติ')
@@ -74,11 +80,14 @@ export const priceForSaleType = (priceOptions = [], saleType = '') => {
       || null;
   }
   const target = normName(saleType);
-  return priceOptions.find(o => {
+  const own = priceOptions.find(o => {
     const name = normName(o.name);
     if (name === target) return true;
     if (target === 'takehome' && TAKEHOME_ALIASES.includes(name)) return true;
     if (target === 'deli' && DELI_ALIASES.includes(name)) return true;
+    if (target === 'staff' && STAFF_ALIASES.includes(name)) return true;
     return false;
-  }) || null;
+  });
+  if (own) return own;
+  return target === 'takehome' || target === 'staff' ? priceForSaleType(priceOptions, '') : null;
 };

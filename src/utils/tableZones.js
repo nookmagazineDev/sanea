@@ -7,7 +7,8 @@
 //
 // โซน = { id, name, kind, priceSet, adjustType, adjustValue, color }
 //   kind       'dine' ทานที่ร้าน · 'takehome' ห่อกลับบ้าน · 'delivery' เดลิเวอรี่ (ไม่มี QR โต๊ะ)
-//   priceSet   ชุดราคาของเมนูที่ใช้ — '' ราคาปกติ · 'Takehome' · 'Deli'
+//   priceSet   ชุดราคาของเมนูที่ใช้ — '' ราคาปกติ · 'Staff' ราคาพนักงาน · 'Takehome' · 'Deli'
+//              (ราคาพนักงาน/Takehome ที่เมนูไม่ได้ตั้งไว้ = ราคาปกติ)
 //   adjustType 'none' · 'percent' บวก/ลด % · 'baht' บวก/ลด บาทต่อรายการ (ติดลบ = ลด)
 //   ใช้กับเมนูที่ราคามากกว่า 0 เท่านั้น (ของแถม/ตัวเลือกฟรีคงเป็น 0)
 
@@ -21,7 +22,8 @@ export const ZONE_KINDS = [
 
 export const PRICE_SETS = [
   { value: '',         th: 'ราคาปกติ',      en: 'Normal price' },
-  { value: 'Takehome', th: 'ราคา Takehome',         en: 'Takehome price' },
+  { value: 'Staff',    th: 'ราคาพนักงาน',   en: 'Staff price' },
+  { value: 'Takehome', th: 'ห่อกลับ (ราคาปกติ)', en: 'Takeaway (normal price)' },
   { value: 'Deli',     th: 'ราคา Delivery',         en: 'Delivery price' }
 ];
 
@@ -32,11 +34,12 @@ export const BUILTIN_ZONES = [
   { id: 'DineIn',   name: 'ทานที่ร้าน',  kind: 'dine',     priceSet: '',         adjustType: 'none', adjustValue: 0, color: '#c8102e' },
   { id: 'Takehome', name: 'ห่อกลับบ้าน', kind: 'takehome', priceSet: 'Takehome', adjustType: 'none', adjustValue: 0, color: '#141414' },
   { id: 'Delivery', name: 'Delivery',   kind: 'delivery', priceSet: 'Deli',     adjustType: 'none', adjustValue: 0, color: '#16a34a' },
-  { id: 'VIP',      name: 'VIP',        kind: 'dine',     priceSet: '',         adjustType: 'none', adjustValue: 0, color: '#b45309' }
+  { id: 'VIP',      name: 'VIP',        kind: 'dine',     priceSet: '',         adjustType: 'none', adjustValue: 0, color: '#b45309' },
+  { id: 'Staff',    name: 'พนักงาน',     kind: 'dine',     priceSet: 'Staff',    adjustType: 'none', adjustValue: 0, color: '#7c3aed' }
 ];
 
 const KIND_VALUES = ['dine', 'takehome', 'delivery'];
-const SET_VALUES = ['', 'Takehome', 'Deli'];
+const SET_VALUES = ['', 'Staff', 'Takehome', 'Deli'];
 
 export const isZoneMeta = (row) => !!row && row.id === ZONE_META_ID;
 export const tablesOnly = (list) => (Array.isArray(list) ? list : []).filter(r => r && !isZoneMeta(r));
@@ -59,7 +62,7 @@ export const normalizeZone = (z, i = 0) => {
   };
 };
 
-// รายการโซนของผัง — ยังไม่เคยตั้ง = โซนตั้งต้น 4 โซน
+// รายการโซนของผัง — ยังไม่เคยตั้ง = โซนตั้งต้น (ทานที่ร้าน / ห่อกลับบ้าน / Delivery / VIP / พนักงาน)
 // โต๊ะที่อ้างโซนที่ไม่มีในรายการ (ข้อมูลเก่า/ลบโซนไปแล้ว) จะได้โซนชื่อเดียวกันต่อท้าย ไม่หายจากหน้าขาย
 export const zonesOf = (list) => {
   const rows = Array.isArray(list) ? list : [];
@@ -89,7 +92,7 @@ export const zoneForTable = (list, tableName) => {
 };
 
 // priceTier ที่เขียนลงโต๊ะ (หน้าขาย/เครื่องรุ่นเก่าอ่านค่านี้) ให้ตรงกับชุดราคาของโซน
-export const tierForPriceSet = (priceSet) => (priceSet === 'Takehome' ? 'takehome' : priceSet === 'Deli' ? 'deli' : 'normal');
+export const tierForPriceSet = (priceSet) => (priceSet === 'Takehome' ? 'takehome' : priceSet === 'Deli' ? 'deli' : priceSet === 'Staff' ? 'staff' : 'normal');
 
 export const hasAdjust = (zone) => !!zone && zone.adjustType !== 'none' && Number(zone.adjustValue) !== 0;
 

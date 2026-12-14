@@ -123,7 +123,10 @@ const PosSalesScreen = ({
         { key: 'VIP',      label: 'VIP' }
       ];
     }
-    return layoutZones.map(z => ({ key: z.id, label: z.name, color: z.color, price: adjustLabel(z), kind: z.kind }));
+    return layoutZones.map(z => ({
+      key: z.id, label: z.name, color: z.color, kind: z.kind,
+      price: [z.priceSet === 'Staff' ? t('ราคาพนักงาน', 'Staff price') : '', adjustLabel(z)].filter(Boolean).join(' ')
+    }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configuredTables, layoutZones, lang]);
 
